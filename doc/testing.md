@@ -18,12 +18,11 @@ Current coverage includes:
 - counter behavior
 - SSTC
 - privilege bits
-- M-mode ECALL halt
-- breakpoints
 - UART output flushing
 - plain-text/raw loading
 
 Additional required coverage is listed in [Phase 4](phase-4-os-compatibility.md).
+For language-specific debugging commands, see [Debugging](debugging.md).
 
 ## Python tests
 
@@ -60,14 +59,8 @@ The CMake build disables host libc and sets:
 cargo run -- --sbi --steps 100000 kernel/build/kernel.elf
 ```
 
-Use the debugger for trap diagnosis:
-
-```sh
-cargo run -- --sbi --debug kernel/build/kernel.elf
-```
-
-Relevant debugger commands include `s`, `r`, `c`, `b`, `reg`, `mem`, `csr`,
-and `reset`.
+For guest trap diagnosis, use Rust LLDB or GDB, focused integration tests, and
+the structured `StepResult`/`TrapCause` return values.
 
 ## Validation layers
 

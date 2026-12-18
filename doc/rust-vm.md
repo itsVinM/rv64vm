@@ -11,7 +11,6 @@ The public entry points are declared in `src/lib.rs`.
 `Vm::run(max)` executes instructions until:
 
 - the guest halts
-- a breakpoint is reached
 - the instruction limit is reached
 - an execution trap requires stopping
 
@@ -167,4 +166,4 @@ The library can compile without `std`. It uses:
 - `hashbrown`
 - no_host_console assumptions
 
-The executable and debugger require `std`.
+The executable requires `std`.

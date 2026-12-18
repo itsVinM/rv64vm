@@ -72,20 +72,3 @@ Before decoding an instruction, `Cpu::step()` synchronizes:
 - CLINT software interrupt
 
 This polling model makes the emulator easy to understand but is not real-time.
-
-## Debugger
-
-The debugger is host-side only.
-
-It can:
-
-- step
-- run N instructions
-- continue
-- toggle breakpoints
-- edit registers
-- inspect memory
-- inspect CSRs
-- reset CPU state
-
-Reset preserves guest DRAM and device state. It recreates CPU and CSR state.

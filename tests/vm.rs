@@ -21,19 +21,6 @@ fn vm_runs_program_to_halt() {
 }
 
 #[test]
-fn vm_breakpoint_stops_then_resumes() {
-    let (mut bus, entry) = load_binary(PROGRAM);
-    let mut vm = Vm::new(&mut bus, entry);
-    vm.add_breakpoint(DRAM_BASE + 4);
-    assert_eq!(vm.run(None), StepResult::Ok); // stopped at breakpoint
-    assert_eq!(vm.cpu.pc, DRAM_BASE + 4);
-    assert!(!vm.halted);
-    assert!(vm.remove_breakpoint(DRAM_BASE + 4));
-    assert_eq!(vm.run(None), StepResult::Halted);
-    assert!(vm.halted);
-}
-
-#[test]
 fn vm_uart_output_flushes_once() {
     let mut bus = Mmu::new(&[]);
     bus.write8(UART_BASE, b'H').unwrap();

@@ -9,7 +9,6 @@
 | `rust-toolchain.toml` | Rust toolchain selection |
 | `README.md` | Quick-start usage |
 | `Dockerfile` | Reproducible build environment |
-| `debug.png` | Debugger screenshot |
 | `src/` | Rust virtual-machine implementation |
 | `kernel/` | Freestanding C guest kernel |
 | `tools/` | Python ELF host tooling |
@@ -32,7 +31,6 @@ CLI wherever practical.
   - sample M-mode programs
   - S-mode boot setup
   - DTB installation
-  - interactive debugger
   - headless execution
   - optional VirtIO disk loading/persistence
 - `src/cpu/mod.rs`

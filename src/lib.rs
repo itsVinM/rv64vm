@@ -18,12 +18,6 @@ use crate::cpu::{Cpu, StepResult};
 use crate::mmu::{Mmu, DRAM_BASE, DRAM_END};
 use crate::traps::TrapCause;
 
-#[cfg(feature = "std")]
-use std::collections::HashSet;
-
-#[cfg(not(feature = "std"))]
-use hashbrown::HashSet;
-
 pub const KERNEL_BASE: u64 = 0x8020_0000;
 pub const DTB_ADDR: u64 = 0x8600_0000;
 pub const SYS_EXIT: u64 = 93;
@@ -59,7 +53,6 @@ pub trait Bus {
 pub struct Vm<'a, B: Bus = Mmu> {
     pub cpu: Cpu,
     pub bus: &'a mut B,
-    pub breakpoints: HashSet<u64>,
     pub halted: bool,
     pub harts: Vec<Hart>,
 }
@@ -105,7 +98,6 @@ impl<'a, B: Bus> Vm<'a, B> {
         Self {
             cpu,
             bus,
-            breakpoints: HashSet::new(),
             halted: false,
             harts: Vec::new(),
         }
@@ -124,16 +116,13 @@ impl<'a, B: Bus> Vm<'a, B> {
         self.vm_tick()
     }
 
-    /// Run until halted, breakpoint, or max instructions
+    /// Run until halted or max instructions
     pub fn run(&mut self, max_instructions: Option<u64>) -> StepResult {
         let max = max_instructions.unwrap_or(u64::MAX);
         for _ in 0..max {
             let r = self.vm_tick();
             if !matches!(r, StepResult::Ok) {
                 return r;
-            }
-            if self.breakpoints.contains(&self.cpu.pc) {
-                return StepResult::Ok;
             }
         }
         StepResult::Ok
@@ -192,14 +181,6 @@ impl<'a, B: Bus> Vm<'a, B> {
             _ => {}
         }
         result_step
-    }
-
-    pub fn add_breakpoint(&mut self, addr: u64) {
-        self.breakpoints.insert(addr);
-    }
-
-    pub fn remove_breakpoint(&mut self, addr: u64) -> bool {
-        self.breakpoints.remove(&addr)
     }
 
     pub fn start_hart(&mut self, hart_id: u64, entry: u64) -> bool {

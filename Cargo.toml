@@ -17,7 +17,6 @@ std = []
 
 [dependencies]
 bitflags = "2"
-hashbrown = { version = "0.14", features = ["alloc", "raw"] }
 libc = "0.2"
 
 [dev-dependencies]

@@ -13,6 +13,7 @@ contributors, kernel developers, emulator developers, and technical reviewers.
 - [Boot and execution](boot-and-execution.md)
 - [Devices](devices.md)
 - [Testing and validation](testing.md)
+- [Debugging](debugging.md)
 - [Phase 4: OS compatibility](phase-4-os-compatibility.md)
 
 ## Recommended reading order
@@ -30,7 +31,7 @@ contributors, kernel developers, emulator developers, and technical reviewers.
 
 ```text
 src/
-├── bin/main.rs       Host executable, CLI, debugger, boot setup
+├── bin/main.rs       Host executable, CLI and boot setup
 ├── cpu/              Decoder, executor, CSR file, CPU step loop
 ├── dtb.rs            Flattened Device Tree generator
 ├── lib.rs            Public VM API, ELF loader, execution loop

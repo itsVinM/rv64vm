@@ -6,7 +6,7 @@ in-hypervisor SBI, or plain M-mode binaries.
 
 ```
 rv64vm/
-├── src/            # Rust VM: CPU core, MMU, devices, debugger
+├── src/            # Rust VM: CPU core, MMU, devices
 ├── kernel/         # Freestanding C11 kernel (no assembly, no libc)
 │   ├── include/    #   headers (.h)
 │   ├── src/        #   sources (.c)
@@ -20,35 +20,16 @@ rv64vm/
 cargo run                                     # fib(10) demo
 cargo run -- program.bin                      # M-mode binary
 cargo run -- --sbi kernel/build/kernel.elf    # S-mode kernel (the C++20 kernel)
-cargo run -- --sbi --debug kernel/build/kernel.elf
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--sbi` / `-s` | Boot S-mode with DTB + SBI |
-| `--debug` / `-d` | Interactive debugger |
 | `--max` / `--steps` `<n>` | Headless run capped at n instructions |
 | `--disk` `<image>` | Load and persist a 64 MiB VirtIO disk image |
 
 Boot contract for S-mode kernels: PC starts at `0x80200000` in S-mode with
 `a0 = hartid`, `a1 = DTB physical address`.
-
-### Debugger
-
-Each step shows one line: `pc  raw_instruction_hex`
-
-| Command | Description |
-|---------|-------------|
-| `s` | Step one instruction |
-| `r [n]` | Run n steps (default 100) |
-| `c` | Continue until breakpoint/halt |
-| `b [addr]` | Toggle breakpoint (default PC) |
-| `reg [name] [val]` | Read/write register |
-| `mem addr [n]` | Dump n×32-bit words |
-| `mem8/16/32/64 addr` | Read 1/2/4/8 bytes |
-| `csr addr` | Read a CSR |
-| `reset` | Reset CPU |
-| `h` | Help |
 
 ### Memory map
 
@@ -104,7 +85,4 @@ python3 -m unittest discover -s tools                      # unit tests
 See the [documentation index](doc/README.md) for subsystem descriptions,
 architecture decisions, boot flows, testing guidance, and the detailed
 [Phase 4 OS compatibility plan](doc/phase-4-os-compatibility.md).
-
-## Live debugger
-<img src="debug.png" alt="rv64vm interactive debugger" width="500">
 

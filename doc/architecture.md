@@ -68,7 +68,6 @@ This permits:
 
 `Vm` owns one CPU and a mutable reference to a `Bus`. It also owns:
 
-- debugger breakpoints
 - halt state
 - SBI ECALL handling
 - instruction-run policy
@@ -173,7 +172,6 @@ It is not part of guest execution.
 An interpreter was chosen for:
 
 - correctness first
-- simple debugger integration
 - inspectable instruction flow
 - cross-platform host compatibility
 
