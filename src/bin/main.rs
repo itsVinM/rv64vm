@@ -9,7 +9,8 @@ use rv64vm_core::{load_binary, Bus, Vm, DTB_ADDR, KERNEL_BASE, SBI_SHUTDOWN};
 use std::{
     collections::HashSet,
     env, fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
+    os::unix::io::AsRawFd,
 };
 
 const DEMO: &[u32] = &[
@@ -223,8 +224,34 @@ fn drain_uart(bus: &mut Mmu) {
 }
 
 fn run_headless(vm: &mut Vm<Mmu>, max: Option<u64>) {
+    // Put stdin in non-blocking mode so we can feed host input into the VM's
+    // UART RX without freezing the VM loop.
+    #[cfg(feature = "std")]
+    {
+        let fd = io::stdin().lock().as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+
     let mut left = max.unwrap_or(u64::MAX);
     loop {
+        // Feed any available host stdin bytes into the UART RX FIFO.
+        #[cfg(feature = "std")]
+        {
+            let mut stdin = io::stdin().lock();
+            let mut buf = [0u8; 16];
+            while let Ok(n) = stdin.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for &b in &buf[..n] {
+                    vm.bus.uart.rx_write(b);
+                }
+            }
+        }
+
         match vm.tick() {
             StepResult::Halted => {
                 drain_uart(vm.bus);

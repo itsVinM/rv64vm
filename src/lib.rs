@@ -49,6 +49,8 @@ pub trait Bus {
     fn mtime(&self) -> u64;
     fn set_mtimecmp(&mut self, v: u64);
     fn has_pending_plic_s(&self) -> bool;
+    fn set_plic_pending(&mut self, irq: u32);
+    fn uart_rx_irq_pending(&self) -> bool;
     fn read_uart(&mut self) -> &str;
 }
 
@@ -102,6 +104,10 @@ impl<'a, B: Bus> Vm<'a, B> {
         } else {
             self.cpu.csr.clear_mip(MIP_STIP);
         }
+        // UART RX → PLIC IRQ 10 (external interrupt to S-mode via SEIP)
+        if self.bus.uart_rx_irq_pending() {
+            self.bus.set_plic_pending(10);
+        }
         if self.bus.has_pending_plic_s() {
             self.cpu.csr.set_mip(MIP_SEIP);
         } else {
@@ -129,7 +135,7 @@ impl<'a, B: Bus> Vm<'a, B> {
                 let a1 = self.cpu.regs[11];
                 let a2 = self.cpu.regs[12];
                 let a6 = self.cpu.regs[16];
-                let res = crate::sbi::handle_sbi(a7, a0, a1, a2, a6, self.bus);
+                let res = crate::sbi::handle_sbi(a7, a0, a1, a2, a6, &mut self.cpu.csr, self.bus);
                 self.cpu.regs[10] = res.a0;
                 if res.halt {
                     self.halted = true;

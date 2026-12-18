@@ -27,15 +27,11 @@ set(CMAKE_C_FLAGS_RELEASE "-O2 -g")
 
 add_executable(kernel.elf
     src/kernel.c
-    src/uart.c
-    src/printf.c
-    src/mem.c
-    src/string.c
+    src/platform.c
+    src/io.c
+    src/mm.c
     src/sbi.c
-    src/trap.c
-    src/dtb.c
-    src/panic.c
-    src/mmu.c)
+    src/trap.c)
 
 target_include_directories(kernel.elf PRIVATE include)
 

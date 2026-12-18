@@ -114,6 +114,7 @@ impl Cpu {
                         self.priv_level <= Privilege::S && (medeleg & (1 << exc_code)) != 0;
                     if delegate && self.priv_level < Privilege::M {
                         self.take_s_trap(trap, self.pc, 0);
+                        return StepResult::Ok; // continue at S-mode trap handler
                     } else {
                         self.take_trap(trap, self.pc, 0);
                     }

@@ -288,6 +288,14 @@ impl Mmu {
         self.plic.has_pending_s()
     }
 
+    pub fn set_plic_pending(&mut self, irq: u32) {
+        self.plic.set_pending(irq);
+    }
+
+    pub fn uart_rx_irq_pending(&self) -> bool {
+        self.uart.rx_irq_pending()
+    }
+
     pub fn dram_mut(&mut self) -> &mut Memory {
         &mut self.dram
     }
@@ -474,6 +482,12 @@ impl crate::Bus for Mmu {
     }
     fn has_pending_plic_s(&self) -> bool {
         self.has_pending_plic_s()
+    }
+    fn set_plic_pending(&mut self, irq: u32) {
+        self.set_plic_pending(irq);
+    }
+    fn uart_rx_irq_pending(&self) -> bool {
+        self.uart_rx_irq_pending()
     }
     fn read_uart(&mut self) -> &str {
         self.uart.flush()

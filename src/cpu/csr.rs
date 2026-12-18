@@ -75,6 +75,7 @@ impl CsrFile {
         s.regs[CSR_MISA] = (2u64 << 62) | (1 << 0) | (1 << 8) | (1 << 12);                        // MXL=2 (RV64), A, I, M extensions
         s.regs[CSR_MEDELEG] = (1 << 3) | (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 15); // delegate exceptions to S-mode
         s.regs[CSR_MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP;
+        s.regs[CSR_MENVCFG] = MENVCFG_STCE; // enable SSTC: S-mode can access stimecmp
         s
     }
 
@@ -194,6 +195,10 @@ impl CsrFile {
 
     pub fn stimecmp(&self) -> u64 {
         self.stimecmp
+    }
+
+    pub fn set_stimecmp(&mut self, v: u64) {
+        self.stimecmp = v;
     }
 }
 
@@ -398,21 +403,15 @@ mod tests {
 
     // ---- SSTC ----
     #[test]
-    fn test_sstc_disabled_by_default() {
+    fn test_sstc_enabled_by_default() {
         let csr = CsrFile::new();
-        assert!(!csr.sstc_enabled());
-    }
-    #[test]
-    fn test_sstc_enable() {
-        let mut csr = CsrFile::new();
-        csr.write(CSR_MENVCFG, MENVCFG_STCE, Privilege::M);
         assert!(csr.sstc_enabled());
     }
     #[test]
-    fn test_stimecmp_access_when_sstc_disabled() {
+    fn test_stimecmp_access_when_sstc_enabled() {
         let mut csr = CsrFile::new();
         csr.write(CSR_STIMECMP, 100, Privilege::S);
-        assert_eq!(csr.stimecmp(), u64::MAX); // S-mode write ignored when SSTC disabled
+        assert_eq!(csr.stimecmp(), 100); // S-mode write works when SSTC enabled
     }
 
     // ---- Privilege ----

@@ -1,5 +1,6 @@
 use crate::uart;
 use crate::Bus;
+use crate::cpu::csr::CsrFile;
 
 // SBI extension IDs (legacy)
 pub const SBI_SET_TIMER: u64 = 0;
@@ -11,6 +12,15 @@ pub const SBI_REMOTE_FENCE_I: u64 = 5;
 pub const SBI_REMOTE_SFENCE_VMA: u64 = 6;
 pub const SBI_REMOTE_SFENCE_VMA_ASID: u64 = 7;
 pub const SBI_SHUTDOWN: u64 = 8;
+
+// Legacy extension ID (eid = 0x1 in a7, function ID in a6)
+pub const SBI_EXT_LEGACY: u64 = 0x1;
+
+// Legacy function IDs (a6 when eid = 0x1)
+pub const SBI_FID_PUTCHAR: u64 = 1;
+pub const SBI_FID_GETCHAR: u64 = 2;
+pub const SBI_FID_CLEAR_IPI: u64 = 3;
+pub const SBI_FID_SHUTDOWN: u64 = 8;
 
 // SBI v0.2+ extension IDs
 pub const SBI_EXT_BASE: u64 = 0x10;
@@ -75,41 +85,48 @@ pub fn handle_sbi<B: Bus>(
     _a1: u64,
     _a2: u64,
     a6: u64,
+    csr: &mut CsrFile,
     bus: &mut B,
 ) -> SbiResult {
-    match a7 {
-        // Legacy extensions
-        SBI_SET_TIMER => {
-            bus.set_mtimecmp(a0);
-            SbiResult::ok()
+    if a7 == SBI_EXT_LEGACY {
+        // Legacy SBI v0.1: eid = 0x1 in a7, function ID in a6
+        match a6 {
+            SBI_FID_PUTCHAR => {
+                let _ = bus.write8(uart::UART_BASE, a0 as u8);
+                SbiResult::ok()
+            }
+            SBI_FID_GETCHAR => SbiResult::value(0), // no input available
+            SBI_FID_CLEAR_IPI => SbiResult::ok(),
+            SBI_FID_SHUTDOWN => SbiResult::halt(),
+            _ => SbiResult::not_supported(),
         }
-        SBI_CONSOLE_PUTCHAR => {
-            let _ = bus.write8(uart::UART_BASE, a0 as u8);
-            SbiResult::ok()
-        }
-        SBI_CONSOLE_GETCHAR
-        | SBI_CLEAR_IPI
-        | SBI_SEND_IPI
-        | SBI_REMOTE_FENCE_I
-        | SBI_REMOTE_SFENCE_VMA
-        | SBI_REMOTE_SFENCE_VMA_ASID => SbiResult::ok(),
-        SBI_SHUTDOWN => SbiResult::halt(),
-        // v0.2 extensions
-        SBI_EXT_BASE => handle_sbi_base(a6, a0),
-        SBI_EXT_TIME => match a6 {
+    } else if a7 == SBI_SET_TIMER {
+        // Legacy timer (eid = 0): a7 = 0
+        bus.set_mtimecmp(a0);
+        csr.set_stimecmp(a0);
+        SbiResult::ok()
+    } else if a7 == SBI_EXT_BASE {
+        handle_sbi_base(a6, a0)
+    } else if a7 == SBI_EXT_TIME {
+        match a6 {
             SBI_TIME_SET_TIMER => {
                 bus.set_mtimecmp(a0);
+                csr.set_stimecmp(a0);
                 SbiResult::ok()
             }
             _ => SbiResult::not_supported(),
-        },
-        SBI_EXT_IPI | SBI_EXT_RFENCE => SbiResult::ok(),
-        SBI_EXT_HSM | SBI_EXT_SRST => match a6 {
+        }
+    } else if a7 == SBI_EXT_IPI || a7 == SBI_EXT_RFENCE {
+        SbiResult::ok()
+    } else if a7 == SBI_EXT_HSM || a7 == SBI_EXT_SRST {
+        match a6 {
             SBI_HSM_HART_STOP | SBI_SRST_SYSTEM_RESET => SbiResult::halt(),
             _ => SbiResult::not_supported(),
-        },
-        SBI_EXT_DBCN => handle_sbi_dbcn(a6, a0, _a1, _a2, bus),
-        _ => SbiResult::not_supported(),
+        }
+    } else if a7 == SBI_EXT_DBCN {
+        handle_sbi_dbcn(a6, a0, _a1, _a2, bus)
+    } else {
+        SbiResult::not_supported()
     }
 }
 
