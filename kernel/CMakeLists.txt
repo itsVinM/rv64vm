@@ -4,38 +4,38 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_SYSTEM_NAME Generic)      # no OS: disables host (Apple) link flags
 set(CMAKE_SYSTEM_PROCESSOR riscv64)
 
-find_program(RISCV_GXX
-    NAMES riscv64-elf-g++ riscv64-unknown-elf-g++ riscv64-none-elf-g++ riscv64-linux-gnu-g++)
-if(NOT RISCV_GXX)
-    message(FATAL_ERROR "no RISC-V g++ cross-toolchain found in PATH")
+find_program(RISCV_GCC
+    NAMES riscv64-elf-gcc riscv64-unknown-elf-gcc riscv64-none-elf-gcc riscv64-linux-gnu-gcc)
+if(NOT RISCV_GCC)
+    message(FATAL_ERROR "no RISC-V gcc cross-toolchain found in PATH")
 endif()
-set(CMAKE_CXX_COMPILER ${RISCV_GXX})
+set(CMAKE_C_COMPILER ${RISCV_GCC})
 
-# No libc/libstdc++ here: keep the compiler sanity check compile-only.
+# No libc here: keep the compiler sanity check compile-only.
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
-project(rv64vm-kernel LANGUAGES CXX)
+project(rv64vm-kernel LANGUAGES C)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
-set(CMAKE_CXX_FLAGS_RELEASE "-O2 -g")
+set(CMAKE_C_FLAGS_RELEASE "-O2 -g")
 
 add_executable(kernel.elf
-    src/kernel.cpp
-    src/uart.cpp
-    src/printf.cpp
-    src/mem.cpp
-    src/string.cpp
-    src/sbi.cpp
-    src/trap.cpp
-    src/dtb.cpp
-    src/panic.cpp
-    src/mmu.cpp)
+    src/kernel.c
+    src/uart.c
+    src/printf.c
+    src/mem.c
+    src/string.c
+    src/sbi.c
+    src/trap.c
+    src/dtb.c
+    src/panic.c
+    src/mmu.c)
 
 target_include_directories(kernel.elf PRIVATE include)
 
@@ -49,8 +49,6 @@ target_compile_options(kernel.elf PRIVATE
     -fno-stack-protector
     -fno-pic
     -fno-pie
-    -fno-exceptions
-    -fno-rtti
     -fno-unwind-tables
     -fno-asynchronous-unwind-tables
     -Wall

@@ -1,15 +1,15 @@
 # rv64vm
 
-Minimal **RV64IMA** RISC-V virtual machine in pure Rust, a freestanding **C++20** bare-metal
+Minimal **RV64IMA** RISC-V virtual machine in pure Rust, a freestanding **C11** bare-metal
 kernel, and Python host tooling. The VM boots S-mode kernels (xv6, Linux, `kernel/`) via an
 in-hypervisor SBI, or plain M-mode binaries.
 
 ```
 rv64vm/
 ├── src/            # Rust VM: CPU core, MMU, devices, debugger
-├── kernel/         # Freestanding C++20 kernel (no assembly, no libc/libstdc++)
-│   ├── include/    #   headers (.hpp + minimal freestanding <array>/<optional>/...)
-│   ├── src/        #   sources (.cpp)
+├── kernel/         # Freestanding C11 kernel (no assembly, no libc)
+│   ├── include/    #   headers (.h)
+│   ├── src/        #   sources (.c)
 │   └── linker.ld   #   linked at 0x80200000
 └── tools/          # Python host tooling (ELF inspection)
 ```
@@ -64,9 +64,9 @@ Each step shows one line: `pc  raw_instruction_hex`
 
 Legacy v0.1 (putchar, getchar, shutdown), Base, Timer, IPI, RFENCE, HSM, SRST, DBCN.
 
-## Kernel (`kernel/`, C++20)
+## Kernel (`kernel/`, C11)
 
-Freestanding RV64IMA_Zicsr kernel written in C++20 (`-fno-exceptions -fno-rtti`,
+Freestanding RV64IMA_Zicsr kernel written in C11 (`-fno-exceptions -fno-rtti`,
 no runtime, no assembly files — inline asm only). On boot it:
 
 1. Clears BSS, installs the stack canary and trap vector
@@ -79,12 +79,12 @@ Subsystems live under `namespace kernel::`: typed CSR access templates
 device-tree parser (`devicetree`), 8250 UART, printf-style formatting, panic,
 trap dispatch, and SBI call wrappers.
 
-Build (requires CMake ≥ 3.16 and a RISC-V gcc/g++ cross-toolchain,
+Build (requires CMake ≥ 3.16 and a RISC-V gcc cross-toolchain,
 e.g. `brew install riscv64-elf-gcc`):
 
 ```sh
 cd kernel
-cmake -B build        # configure — auto-detects the cross g++
+cmake -B build        # configure — auto-detects the cross gcc
 cmake --build build   # produces build/kernel.elf
 ```
 
@@ -97,3 +97,48 @@ python3 -m unittest discover -s tools                      # unit tests
 ```
 
 `tools/rv64elf.py` is a small stdlib-only ELF64 reader used by `elfdump`.
+
+## Roadmap
+
+### Kernel (C11)
+- [ ] Timer interrupts — proves `sie/sstatus/scause/time/SBI`.
+- [ ] UART RX + kernel shell — `help`, `regs`, `mem`, `ticks`, `reboot`; needs VM UART RX support.
+- [ ] Exception tests — deliberate load/store/page faults, illegal instruction, breakpoint; print `sepc/scause/stval`.
+- [ ] 4K Sv39 mappings — use the existing `map_page()` path, not only 1GiB leaves; add guard page / unmapped-page fault demo.
+- [ ] Syscalls (`ecall` from S/U) — small ABI: `putc`, `write`, `exit`, `gettime`.
+- [ ] User mode — map a user page, drop to U-mode with `sret`, handle U-mode ecall.
+- [ ] Simple scheduler — 2 tasks, timer-driven context switch.
+- [ ] Virtio-blk driver — read a sector from the VM disk.
+- [ ] Tiny ramfs — list/read files baked into memory.
+- [ ] Allocator hardening — double-free detection, canaries, stats.
+
+### VM (Rust)
+- [ ] UART RX — required for interactive shell.
+- [ ] Trace mode — `--trace` instruction log (`pc`, opcode, priv, key regs).
+- [ ] GDB stub — remote debugging.
+- [ ] Snapshots — save/load CPU+memory state.
+- [ ] More devices — virtio-net, block config, RTC improvements.
+- [ ] CSR/spec tests — riscv-tests, trap edge cases, page-fault cases.
+- [ ] Fuzz/property tests — decoder never panics; load/store round trips.
+
+### Peripherals / embedded platform
+- [ ] I2C/SMBus controller — MMIO registers, bus model, kernel driver.
+- [ ] EEPROM (24Cxx over I2C) — read/write bytes, reboot persistence test.
+- [ ] SPI controller — TX/RX/CS/clock divider, kernel driver.
+- [ ] SPI flash — JEDEC ID, read sector, optional erase/write.
+- [ ] GPIO — input/output registers, kernel read/write demo.
+- [ ] GPIO interrupts — edge/level interrupt via PLIC.
+- [ ] PWM/timer device — duty/frequency registers, waveform/control demo.
+- [ ] Sensor mock (I2C) — ID/temp registers, kernel probe/read.
+- [ ] Watchdog — timeout/reset/interrupt behavior.
+- [ ] RTC — time registers, kernel read/format.
+- [ ] DMA mock — src/dst/len/control/status + IRQ, kernel-driven transfer.
+- [ ] Framebuffer — MMIO display buffer, simple pixel/text output.
+
+### Tooling / proof
+- [ ] CI — `cargo test`, `python3 -m unittest discover -s tools`, kernel build.
+- [ ] Boot smoke test — run kernel under VM and assert UART output.
+- [ ] Benchmark — instructions/sec, boot time.
+- [ ] Design doc — boot flow, trap flow, MMU walk, memory map.
+- [ ] WASM build — run `rv64vm` core in browser.
+- [ ] GitHub Pages deploy — interactive demo (UART/debugger/kernel shell).

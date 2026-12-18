@@ -1,60 +1,57 @@
-#include "mem.hpp"
+#include "mem.h"
 
-#include "printf.hpp"
-#include "string.hpp"
-#include "types.hpp"
+#include "printf.h"
+#include "string.h"
+#include "types.h"
 
-namespace kernel::mem {
-namespace {
+#include <stdalign.h>
 
-using types::u8;
-using types::usize;
+#define HeapSize (64u * 1024u)
 
-constexpr usize HeapSize = 64u * 1024u;
-
-struct Block {
+struct block {
     usize size;   /* usable bytes (excludes header) */
     int free_;
-    Block *next;
+    struct block *next;
     u8 _pad[8];   /* pad to 16-byte boundary */
 };
 
-constexpr usize BlockHdrSize = sizeof(Block);
-static_assert(BlockHdrSize % 16 == 0);
+enum {
+    BlockHdrSize = sizeof(struct block),
+};
 
-alignas(16) u8 heap_raw[HeapSize];
-Block *heap_list = nullptr;
-usize heap_used = 0;   /* tracks payload bytes allocated */
-usize heap_allocs = 0;
+static alignas(16) u8 heap_raw[HeapSize];
+static struct block *heap_list = NULL;
+static usize heap_used = 0;   /* tracks payload bytes allocated */
+static usize heap_allocs = 0;
 
-void heap_init()
+static void heap_init(void)
 {
-    auto *list = reinterpret_cast<Block *>(heap_raw);
+    struct block *list = (struct block *)heap_raw;
     list->size = HeapSize - BlockHdrSize;
     list->free_ = 1;
-    list->next = nullptr;
+    list->next = NULL;
     heap_list = list;
     heap_used = 0;
     heap_allocs = 0;
 }
 
-} // namespace
+_Static_assert(BlockHdrSize % 16 == 0, "block header must be 16-byte aligned");
 
-void *kmalloc(usize n) noexcept
+void *kmalloc(usize n)
 {
     if (!heap_list)
         heap_init();
 
     if (n == 0)
         n = 1;
-    n = (n + 15) & ~static_cast<usize>(15);
+    n = (n + 15) & ~(usize)15;
 
-    for (Block *cur = heap_list; cur; cur = cur->next) {
+    for (struct block *cur = heap_list; cur; cur = cur->next) {
         if (cur->free_ && cur->size >= n) {
             /* split if remainder is large enough for another block + payload */
             if (cur->size >= n + BlockHdrSize + 16) {
-                auto *split =
-                    reinterpret_cast<Block *>(reinterpret_cast<u8 *>(cur) + BlockHdrSize + n);
+                struct block *split =
+                    (struct block *)((u8 *)cur + BlockHdrSize + n);
                 split->size = cur->size - n - BlockHdrSize;
                 split->free_ = 1;
                 split->next = cur->next;
@@ -68,11 +65,11 @@ void *kmalloc(usize n) noexcept
         }
     }
 
-    kernel::fmt::printf("kmalloc: out of memory (%zu bytes requested)\n", n);
-    return nullptr;
+    kprintf("kmalloc: out of memory (%zu bytes requested)\n", n);
+    return NULL;
 }
 
-void *kzalloc(usize n) noexcept
+void *kzalloc(usize n)
 {
     void *p = kmalloc(n);
     if (p)
@@ -80,12 +77,12 @@ void *kzalloc(usize n) noexcept
     return p;
 }
 
-void kfree(void *p) noexcept
+void kfree(void *p)
 {
     if (!p)
         return;
 
-    Block *blk = static_cast<Block *>(p) - 1;
+    struct block *blk = ((struct block *)p) - 1;
     blk->free_ = 1;
     heap_used -= blk->size;
 
@@ -96,8 +93,8 @@ void kfree(void *p) noexcept
     }
 
     /* coalesce with previous */
-    Block *prev = nullptr;
-    for (Block *cur = heap_list; cur && cur != blk; cur = cur->next)
+    struct block *prev = NULL;
+    for (struct block *cur = heap_list; cur && cur != blk; cur = cur->next)
         prev = cur;
 
     if (prev && prev->free_) {
@@ -106,19 +103,17 @@ void kfree(void *p) noexcept
     }
 }
 
-usize used() noexcept
+usize mem_used(void)
 {
     return heap_used;
 }
 
-usize capacity() noexcept
+usize mem_capacity(void)
 {
     return HeapSize;
 }
 
-usize allocs() noexcept
+usize mem_allocs(void)
 {
     return heap_allocs;
 }
-
-} // namespace kernel::mem
