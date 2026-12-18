@@ -407,7 +407,211 @@ const fn build_op_table() -> [Decoder; 128] {
 
 #[inline(always)]
 pub fn decode(raw: u32) -> Inst {
+    if raw & 0b11 != 0b11 {
+        return decode_compressed(raw as u16);
+    }
     OP_TABLE[(raw & 0x7F) as usize](raw)
+}
+
+fn c_rd(raw: u32) -> u8 {
+    ((raw >> 7) & 0x1F) as u8
+}
+
+fn c_rs1p(raw: u32) -> u8 {
+    8 + ((raw >> 7) & 0x7) as u8
+}
+
+fn c_rs2p(raw: u32) -> u8 {
+    8 + ((raw >> 2) & 0x7) as u8
+}
+
+fn c_rs2(raw: u32) -> u8 {
+    ((raw >> 2) & 0x1F) as u8
+}
+
+fn c_sign_ext_bits(value: impl Into<u64>, bits: u32) -> i64 {
+    let value = value.into();
+    let shift = 64 - bits;
+    ((value << shift) as i64) >> shift
+}
+
+fn decode_compressed(raw: u16) -> Inst {
+    let raw = raw as u32;
+    let quadrant = raw & 0b11;
+    let funct3 = (raw >> 13) & 0x7;
+
+    match quadrant {
+        0 => match funct3 {
+            0 => {
+                let nzimm = (((raw >> 5) & 3) << 3)
+                    | (((raw >> 10) & 7) << 6)
+                    | (((raw >> 7) & 1) << 2)
+                    | (((raw >> 6) & 1) << 5);
+                if nzimm == 0 {
+                    return Inst::Illegal(raw as u32);
+                }
+                Inst::IAlu { op: IOp::Addi, rd: c_rs2p(raw), rs1: 2, imm: nzimm as i64 }
+            }
+            2 => {
+                let imm = ((raw & (7 << 5)) >> 7) << 2
+                    | ((raw & (3 << 10)) >> 10) << 6;
+                Inst::Load { op: LOp::Lw, rd: c_rs2p(raw), rs1: c_rs1p(raw), imm: imm as i64 }
+            }
+            3 => {
+                let imm = ((raw & (7 << 10)) >> 10) << 3
+                    | ((raw & (7 << 5)) >> 7) << 6;
+                Inst::Load { op: LOp::Ld, rd: c_rs2p(raw), rs1: c_rs1p(raw), imm: imm as i64 }
+            }
+            6 => {
+                let imm = ((raw & (7 << 10)) >> 10) << 6
+                    | ((raw & (3 << 5)) >> 5) << 3;
+                Inst::Store { op: SOp::Sw, rs1: c_rs1p(raw), rs2: c_rs2p(raw), imm: imm as i64 }
+            }
+            7 => {
+                let imm = ((raw & (7 << 10)) >> 10) << 6
+                    | ((raw & (7 << 5)) >> 5) << 3;
+                Inst::Store { op: SOp::Sd, rs1: c_rs1p(raw), rs2: c_rs2p(raw), imm: imm as i64 }
+            }
+            _ => Inst::Illegal(raw as u32),
+        },
+        1 => match funct3 {
+            0 => Inst::IAlu {
+                op: IOp::Addi,
+                rd: c_rd(raw),
+                rs1: c_rd(raw),
+                imm: c_sign_ext_bits((((raw >> 12) & 1) << 5) | ((raw >> 2) & 0x1F), 6),
+            },
+            1 => Inst::IAlu {
+                op: IOp::Addiw,
+                rd: c_rd(raw),
+                rs1: c_rd(raw),
+                imm: c_sign_ext_bits((((raw >> 12) & 1) << 5) | ((raw >> 2) & 0x1F), 6),
+            },
+            2 => Inst::IAlu {
+                op: IOp::Addi,
+                rd: c_rd(raw),
+                rs1: 0,
+                imm: c_sign_ext_bits((((raw >> 12) & 1) << 5) | ((raw >> 2) & 0x1F), 6),
+            },
+            3 => {
+                if c_rd(raw) == 2 {
+                    let imm = c_sign_ext_bits(
+                        (((raw >> 12) & 1) << 9)
+                            | (((raw >> 6) & 1) << 4)
+                            | (((raw >> 5) & 1) << 6)
+                            | (((raw >> 3) & 3) << 7)
+                            | (((raw >> 2) & 1) << 5),
+                        10,
+                    );
+                    Inst::IAlu { op: IOp::Addi, rd: 2, rs1: 2, imm }
+                } else {
+                    let imm = c_sign_ext_bits(
+                        (((raw >> 12) & 1) << 17)
+                            | (((raw >> 2) & 0x1F) << 12),
+                        18,
+                    );
+                    Inst::Lui { rd: c_rd(raw), imm }
+                }
+            }
+            4 => {
+                let rs1 = c_rs1p(raw);
+                match (raw >> 10) & 3 {
+                    0 => Inst::IAlu { op: IOp::Srli, rd: rs1, rs1, imm: ((raw >> 2) & 0x3F) as i64 },
+                    1 => Inst::IAlu { op: IOp::Srai, rd: rs1, rs1, imm: ((raw >> 2) & 0x3F) as i64 },
+                    2 => Inst::IAlu {
+                        op: IOp::Andi,
+                        rd: rs1,
+                        rs1,
+                        imm: c_sign_ext_bits((((raw >> 12) & 1) << 5) | ((raw >> 2) & 0x1F), 6),
+                    },
+                    3 => {
+                        let rd = rs1;
+                        let rs2 = c_rs2p(raw);
+                        let op = match ((raw >> 5) & 3, raw & (1 << 12)) {
+                            (0, 0) => ROp::Sub,
+                            (0, _) => ROp::Subw,
+                            (1, 0) => ROp::Xor,
+                            (1, _) => ROp::Or,
+                            (2, _) => ROp::And,
+                            (3, _) => ROp::Mul,
+                            _ => ROp::Add,
+                        };
+                        Inst::RR { op, rd, rs1, rs2 }
+                    }
+                    _ => Inst::Illegal(raw as u32),
+                }
+            }
+            5 => {
+                let imm = c_sign_ext_bits(
+                    (((raw >> 12) & 1) << 11)
+                        | (((raw >> 11) & 1) << 4)
+                        | (((raw >> 9) & 3) << 8)
+                        | (((raw >> 7) & 1) << 6)
+                        | (((raw >> 6) & 1) << 7)
+                        | (((raw >> 3) & 7) << 1)
+                        | (((raw >> 2) & 1) << 5),
+                    12,
+                );
+                Inst::Jal { rd: 0, imm }
+            }
+            6 => {
+                let imm = c_sign_ext_bits(
+                    (((raw >> 12) & 1) << 8)
+                        | (((raw >> 10) & 3) << 3)
+                        | (((raw >> 5) & 3) << 6)
+                        | (((raw >> 3) & 3) << 1)
+                        | (((raw >> 2) & 1) << 5),
+                    9,
+                );
+                Inst::Branch { op: BOp::Beq, rs1: c_rs1p(raw), rs2: 0, imm }
+            }
+            7 => {
+                let imm = c_sign_ext_bits(
+                    (((raw >> 12) & 1) << 8)
+                        | (((raw >> 10) & 3) << 3)
+                        | (((raw >> 5) & 3) << 6)
+                        | (((raw >> 3) & 3) << 1)
+                        | (((raw >> 2) & 1) << 5),
+                    9,
+                );
+                Inst::Branch { op: BOp::Bne, rs1: c_rs1p(raw), rs2: 0, imm }
+            }
+            _ => Inst::Illegal(raw as u32),
+        },
+        2 => match funct3 {
+            0 => Inst::IAlu { op: IOp::Slli, rd: c_rd(raw), rs1: c_rd(raw), imm: ((raw >> 2) & 0x3F) as i64 },
+            2 => {
+                let imm = (((raw >> 4) & 7) << 2) | (((raw >> 12) & 1) << 5);
+                Inst::Load { op: LOp::Lw, rd: c_rd(raw), rs1: 2, imm: imm as i64 }
+            }
+            3 => {
+                let imm = (((raw >> 5) & 3) << 3) | (((raw >> 12) & 1) << 5);
+                Inst::Load { op: LOp::Ld, rd: c_rd(raw), rs1: 2, imm: imm as i64 }
+            }
+            4 => {
+                let rd = c_rd(raw);
+                let rs1 = ((raw >> 7) & 0x1F) as u8;
+                let rs2 = c_rs2(raw);
+                if rs1 == 0 {
+                    Inst::Illegal(raw as u32)
+                } else if rs2 == 0 {
+                    Inst::Jalr { rd: 0, rs1, imm: 0 }
+                } else {
+                    Inst::RR { op: ROp::Add, rd, rs1, rs2 }
+                }
+            }
+            6 => {
+                let imm = (((raw >> 9) & 7) << 2) | (((raw >> 7) & 3) << 6);
+                Inst::Store { op: SOp::Sw, rs1: 2, rs2: c_rs2(raw), imm: imm as i64 }
+            }
+            7 => {
+                let imm = (((raw >> 10) & 7) << 3) | (((raw >> 7) & 3) << 6);
+                Inst::Store { op: SOp::Sd, rs1: 2, rs2: c_rs2(raw), imm: imm as i64 }
+            }
+            _ => Inst::Illegal(raw as u32),
+        },
+        _ => Inst::Illegal(raw as u32),
+    }
 }
 
 #[cfg(test)]
@@ -631,5 +835,10 @@ mod tests {
             (i(0x100, 2, 7, 1, 0x03), Inst::Illegal(i(0x100, 2, 7, 1, 0x03))),
             (s(0x108, 3, 2, 7), Inst::Illegal(s(0x108, 3, 2, 7))),
         ]);
+    }
+
+    #[test]
+    fn compressed_instructions() {
+        assert_eq!(decode(0x4501), Inst::IAlu { op: IOp::Addi, rd: 10, rs1: 0, imm: 0 });
     }
 }

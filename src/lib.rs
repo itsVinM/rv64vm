@@ -52,6 +52,7 @@ pub trait Bus {
     fn set_plic_pending(&mut self, irq: u32);
     fn uart_rx_irq_pending(&self) -> bool;
     fn read_uart(&mut self) -> &str;
+    fn send_ipi(&mut self, _hart_mask: u64, _hart_mask_base: u64) {}
 }
 
 /// Core VM state that can run in no_std environments.
@@ -60,6 +61,42 @@ pub struct Vm<'a, B: Bus = Mmu> {
     pub bus: &'a mut B,
     pub breakpoints: HashSet<u64>,
     pub halted: bool,
+    pub harts: Vec<Hart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HartStatus {
+    Started,
+    Stopped,
+    StartPending,
+}
+
+pub struct Hart {
+    pub hart_id: u64,
+    pub cpu: Cpu,
+    pub status: HartStatus,
+}
+
+impl Hart {
+    pub fn new(hart_id: u64, entry: u64) -> Self {
+        Self {
+            hart_id,
+            cpu: Cpu::new(entry),
+            status: if hart_id == 0 {
+                HartStatus::Started
+            } else {
+                HartStatus::Stopped
+            },
+        }
+    }
+
+    pub fn start(&mut self) {
+        self.status = HartStatus::Started;
+    }
+
+    pub fn stop(&mut self) {
+        self.status = HartStatus::Stopped;
+    }
 }
 
 impl<'a, B: Bus> Vm<'a, B> {
@@ -70,7 +107,16 @@ impl<'a, B: Bus> Vm<'a, B> {
             bus,
             breakpoints: HashSet::new(),
             halted: false,
+            harts: Vec::new(),
         }
+    }
+
+    pub fn with_harts(bus: &'a mut B, entry: u64, hart_count: usize) -> Self {
+        let mut vm = Self::new(bus, entry);
+        vm.harts = (0..hart_count)
+            .map(|id| Hart::new(id as u64, entry))
+            .collect();
+        vm
     }
 
     /// Single VM tick - call repeatedly from executor
@@ -154,6 +200,32 @@ impl<'a, B: Bus> Vm<'a, B> {
 
     pub fn remove_breakpoint(&mut self, addr: u64) -> bool {
         self.breakpoints.remove(&addr)
+    }
+
+    pub fn start_hart(&mut self, hart_id: u64, entry: u64) -> bool {
+        if let Some(hart) = self.harts.iter_mut().find(|hart| hart.hart_id == hart_id) {
+            hart.cpu.pc = entry;
+            hart.start();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn stop_hart(&mut self, hart_id: u64) -> bool {
+        if let Some(hart) = self.harts.iter_mut().find(|hart| hart.hart_id == hart_id) {
+            hart.stop();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn hart_status(&self, hart_id: u64) -> Option<HartStatus> {
+        self.harts
+            .iter()
+            .find(|hart| hart.hart_id == hart_id)
+            .map(|hart| hart.status)
     }
 
     pub fn read_uart(&mut self) -> Option<&str> {

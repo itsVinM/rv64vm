@@ -504,4 +504,14 @@ impl crate::Bus for Mmu {
     fn read_uart(&mut self) -> &str {
         self.uart.flush()
     }
+    fn send_ipi(&mut self, hart_mask: u64, hart_mask_base: u64) {
+        let base = if hart_mask_base == u64::MAX {
+            0
+        } else {
+            hart_mask_base
+        };
+        if base == 0 && (hart_mask & 1) != 0 {
+            self.clint.msip = 1;
+        }
+    }
 }

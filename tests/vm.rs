@@ -62,3 +62,14 @@ fn malformed_elf_falls_back_to_raw_bytes() {
     assert_eq!(entry, DRAM_BASE);
     assert_eq!(bus.dram_mut().data[0], 0x7F);
 }
+
+#[test]
+fn supplied_xv6_kernel_boots() {
+    let bytes = std::fs::read("kernel/xv6-kernel").expect("xv6 kernel fixture");
+    let (mut bus, entry) = load_binary(&bytes);
+    let mut vm = Vm::new(&mut bus, entry);
+    let result = vm.run(Some(100_000));
+    assert!(matches!(result, StepResult::Ok | StepResult::Halted));
+    let uart = vm.read_uart();
+    assert!(uart.is_some_and(|text| text.contains("xv6 kernel is booting")));
+}

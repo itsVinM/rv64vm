@@ -128,6 +128,10 @@ impl FdtWriter {
 }
 
 pub fn generate_dtb() -> Vec<u8> {
+    generate_dtb_for_harts(1)
+}
+
+pub fn generate_dtb_for_harts(hart_count: u32) -> Vec<u8> {
     let mut f = FdtWriter::new();
 
     // Root node
@@ -158,22 +162,25 @@ pub fn generate_dtb() -> Vec<u8> {
     f.prop_cells("#size-cells", &[0]);
     f.prop_u32("timebase-frequency", 10_000_000);
 
-    f.begin_node("cpu@0");
-    f.prop_str("device_type", "cpu");
-    f.prop_u32("reg", 0);
-    f.prop_str("compatible", "riscv");
-    f.prop_str("riscv,isa", "rv64imafd");
-    f.prop_str("mmu-type", "riscv,sv39");
-    f.prop_u32("clock-frequency", 100_000_000);
-    f.prop_str("status", "okay");
+    const CPU_NAMES: [&str; 4] = ["cpu@0", "cpu@1", "cpu@2", "cpu@3"];
+    for hart_id in 0..hart_count.max(1).min(4) {
+        f.begin_node(CPU_NAMES[hart_id as usize]);
+        f.prop_str("device_type", "cpu");
+        f.prop_u32("reg", hart_id);
+        f.prop_str("compatible", "riscv");
+        f.prop_str("riscv,isa", "rv64gc");
+        f.prop_str("mmu-type", "riscv,sv39");
+        f.prop_u32("clock-frequency", 100_000_000);
+        f.prop_str("status", "okay");
 
-    f.begin_node("interrupt-controller");
-    f.prop_u32("phandle", 1);
-    f.prop_cells("#interrupt-cells", &[1]);
-    f.prop_empty("interrupt-controller");
-    f.prop_str("compatible", "riscv,cpu-intc");
-    f.end_node(); // interrupt-controller
-    f.end_node(); // cpu@0
+        f.begin_node("interrupt-controller");
+        f.prop_u32("phandle", 1);
+        f.prop_cells("#interrupt-cells", &[1]);
+        f.prop_empty("interrupt-controller");
+        f.prop_str("compatible", "riscv,cpu-intc");
+        f.end_node(); // interrupt-controller
+        f.end_node(); // cpu@N
+    }
     f.end_node(); // cpus
 
     // Soc
@@ -206,6 +213,14 @@ pub fn generate_dtb() -> Vec<u8> {
     f.prop_u32("clock-frequency", 0x384000);
     f.prop_u32("interrupt-parent", 0x02);
     f.prop_u32("interrupts", 10);
+    f.end_node();
+
+    // VirtIO MMIO block
+    f.begin_node("virtio@10001000");
+    f.prop_str("compatible", "virtio,mmio");
+    f.prop_cells("reg", &[0, 0x10001000, 0, 0x1000]);
+    f.prop_u32("interrupt-parent", 0x02);
+    f.prop_u32("interrupts", 2);
     f.end_node();
 
     f.end_node(); // soc

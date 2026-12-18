@@ -68,7 +68,7 @@ impl Cpu {
             return StepResult::Ok;
         }
 
-        if self.pc & 3 != 0 {
+        if self.pc & 1 != 0 {
             let cause = TrapCause::InstructionAddressMisaligned;
             self.take_trap(cause, self.pc, self.pc);
             return StepResult::Trap(cause);
@@ -84,8 +84,20 @@ impl Cpu {
             }
         };
 
-        let raw = match bus.read32(fetch_pa) {
-            Ok(v) => v,
+        let raw = match bus.read16(fetch_pa) {
+            Ok(v) if v & 0b11 != 0b11 => v as u32,
+            Ok(_) => match bus.read32(fetch_pa) {
+                Ok(v32) => v32,
+                Err(_e) => {
+                    let cause = if self.priv_level >= Privilege::S {
+                        TrapCause::InstructionAccessFault
+                    } else {
+                        TrapCause::InstructionPageFault
+                    };
+                    self.take_trap(cause, self.pc, self.pc);
+                    return StepResult::Trap(cause);
+                }
+            },
             Err(_e) => {
                 let cause = if self.priv_level >= Privilege::S {
                     TrapCause::InstructionAccessFault
@@ -129,7 +141,11 @@ impl Cpu {
             self.priv_level = new;
         }
         self.regs[0] = 0;
-        self.pc = result.next_pc;
+        if (raw & 0b11) != 0b11 && result.next_pc == self.pc.wrapping_add(4) {
+            self.pc = self.pc.wrapping_add(2);
+        } else {
+            self.pc = result.next_pc;
+        }
         StepResult::Ok
     }
 

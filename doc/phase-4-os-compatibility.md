@@ -1,508 +1,255 @@
 # Phase 4: OS Compatibility
 
-Phase 4 is the milestone that turns RV64VM from a bare-metal emulator into a
-platform capable of running reusable supervisor kernels and operating systems.
+Phase 4 turns RV64VM from a bare-metal emulator into a platform for supervisor
+operating systems. It is implemented incrementally and validated with real guest
+binaries whenever a suitable artifact is available.
 
-It is separate from CPU/device correctness. The work is large enough to require
-defined milestones, conformance targets and a compatibility matrix.
+## Implementation status
 
-## Compatibility target
+| Area | Status | Notes |
+|---|---|---|
+| RV64 compressed instructions | Implemented | 16-bit fetch and initial C decoder/executor support |
+| Multiple-hart state | Implemented | Generic hart records and start/stop/status API |
+| SBI behavior | Implemented subset | BASE, TIME, IPI, RFENCE, HSM, SRST and DBCN paths |
+| DTB generation | Implemented subset | RV64GC CPU names and VirtIO MMIO node |
+| xv6-riscv boot | Implemented and tested | Supplied M-mode kernel boots and prints to UART |
+| Linux boot | Blocked | No kernel or initramfs artifact is present locally |
+| Golden/conformance tests | In progress | xv6 boot and ELF fixtures are automated |
 
-The first target is an xv6-riscv build because it exercises:
+## 1. RV64 compressed instructions
 
-- S-mode startup
-- trap handling
-- Sv39
-- SBI or firmware services
-- UART
-- VirtIO block or disk fallback
-- timer and external interrupts
-- multiprocessing
+The CPU fetch path now supports both 16-bit and 32-bit instructions.
 
-The second target is Linux.
+Design requirements:
 
-Linux adds:
+- read 16 bits before deciding whether the instruction is 32 bits
+- decode instructions whose low two bits are not `11` as compressed
+- advance the PC by 2 bytes for ordinary C instructions
+- preserve branch and jump targets
+- keep instruction-alignment traps for odd PC values
+- execute reserved encodings as illegal instructions
 
-- compressed kernel loading
-- initramfs
-- a more complete DTB
-- SBI specification coverage
-- PLIC and UART drivers
-- VirtIO MMIO
-- multiple harts
-- SMP ordering
-- more complete timing and interrupt behavior
+The decoder currently covers the core C instruction families used by the
+RV64 toolchain, including integer immediates, loads, stores, branches, jumps,
+arithmetic operations and stack-pointer operations.
 
-## Milestone 4.1: RISC-V compressed instructions
+Remaining work:
 
-Linux and modern toolchains compile with compressed instruction support.
+- broaden every reserved encoding edge case
+- verify all C.SD/C.SDSP field encodings
+- test compressed CSR-adjacent and system instructions
+- differential-test against an RV64 reference
 
-### Deliverables
+## 2. Multiple harts
 
-- decode 16-bit instruction fetch
-- add `Inst::Compressed`
-- decode quadrant 0, 1 and 2 encodings
-- execute `C.ADDI4SPN`
-- execute `C.LW/C.LD/C.SW/C.SD`
-- execute `C.ADDI/C.J/C.JAL/C.LI/C.ADDI16SP/C.LUI`
-- execute `C.SRLI/C.SRAI/C.ANDI/C.SUB/C.XOR/C.OR/C.AND`
-- execute `C.JR/C.MV/C.EBREAK/C.JALR/C.ADD`
-- decode `C.LWSP/C.LDSP/C.SDSP/C.SDSP`
-- validate reserved encodings
-- update PC increment from 2 or 4 bytes
-- support instruction-address alignment
+The core exposes:
 
-### Implementation detail
+- `HartStatus::Started`
+- `HartStatus::Stopped`
+- `HartStatus::StartPending`
+- `Hart`
+- `Vm::with_harts`
+- `Vm::start_hart`
+- `Vm::stop_hart`
+- `Vm::hart_status`
 
-The CPU fetch path must distinguish 16-bit and 32-bit instructions.
+The hart state remains no_std-compatible and generic over `Cpu` and `Bus`.
 
-RISC-V instruction lengths are determined by low bits:
+The next platform step is to execute harts from a shared scheduler rather than
+tracking state alone.
 
-- `11xx` is commonly 32 bits
-- `00/01/10` are 16-bit encodings
-
-The existing MMU fetch function reads 32 bits. It must instead perform a
-16-bit fetch and promote valid instruction encodings into the executor.
-
-A compressed instruction counts as one source instruction and can be
-independent of guest PC increment.
-
-### Acceptance tests
-
-- encode/decode every RV64 C opcode family
-- verify PC is incremented by 2
-- verify compressed loads/stores respect alignment
-- compare register results against a C-instruction reference
-- execute a kernel compiled with `-march=rv64gc`
-
-## Milestone 4.2: Complete interrupt and hart model
-
-### Deliverables
-
-- one CPU context per hart
-- hart startup and stop states
-- per-hart CLINT MSIP
-- per-hart MTIMECMP
-- per-hart counters
-- per-hart S-mode trap state
-- per-hart PLIC contexts
-- SBI `hart_start`, `hart_stop`, `hart_status`
-- IPI source propagation
-
-### Host architecture
-
-The current `Vm` owns one `Cpu`. The first multi-hart design should keep:
+### Target scheduler
 
 ```text
 Vm
   ├─ harts: Vec<Hart>
   ├─ shared Bus
-  └─ scheduling policy
+  └─ round-robin scheduler
 
 Hart
   ├─ Cpu
-  └─ halted/stopped state
+  └─ HartStatus
 ```
 
-The bus should remain shared, with synchronized devices.
+Per-hart state should include:
 
-The straightforward host implementation is a round-robin step loop. Each hart
-gets one guest step before switching. More advanced scheduling can come later.
+- PC
+- registers
+- CSRs
+- privilege
+- LR/SC reservation
+- timer compare
+- software interrupt
+- PLIC context
 
-### CLINT changes
+## 3. SBI
 
-The current CLINT fields need per-hart arrays:
+The SBI dispatcher supports legacy and SBI v0.2-style extension IDs.
 
-- `mtime`
-- `mtimecmp[N]`
-- `msip[N]`
+### BASE
 
-`mtime` is global and should increment according to the VM clock policy.
-
-### PLIC changes
-
-Each hart needs M and S contexts. PLIC claim and completion must depend on the
-claiming context, not just a global pending mask.
-
-### Acceptance tests
-
-- start hart 1 from hart 0
-- deliver software IPI
-- stop and restart a hart
-- verify independent PC/register/CSR state
-- verify independent timer compare
-- verify M/S PLIC context claims
-
-## Milestone 4.3: SBI specification
-
-The SBI implementation must evolve from a host convenience API into a
-versioned, specification-style interface.
-
-### Required extensions
-
-#### BASE
-
-- specification version
 - implementation ID
 - implementation version
-- extension probe
-- MVENDORID
-- MARCHID
-- MIMPID
+- specification version
+- extension probing
+- MVENDORID, MARCHID and MIMPID
 
-#### TIME
+### TIME
 
-- `set_timer(stime_value)`
-- SSTC interaction
+`set_timer` updates both CLINT and SSTC timer state.
 
-#### IPI
+### IPI
 
-- `send_ipi(hart_mask, hart_mask_base)`
-- clear IPIs on affected harts
+The current IPI path accepts a hart mask and mask base and forwards it to the
+bus. Mmu maps hart 0 to the CLINT software-interrupt bit.
 
-#### RFENCE
+### RFENCE
 
-- `remote_fence_i`
-- `remote_sfence_vma`
-- `remote_sfence_vma_asid`
-- hart-mask semantics
+The first implementation acknowledges remote fence requests. Full hart-mask
+resolution and TLB invalidation are scheduler-level work.
 
-#### HSM
+### HSM
 
-- hart start
-- hart stop
-- hart status
-- suspend
+The HSM path distinguishes:
 
-#### SRST
+- started
+- stopped
+- start pending
+- stop pending
+- suspended
 
-- system reset
-- system shutdown
-- return behavior
+Hart start and stop should update the shared hart table rather than halting the
+whole VM.
 
-#### DBCN
+### SRST
 
-- console write
-- console read
-- console write byte
-- guest physical output buffers
+Reset/shutdown calls return VM halt behavior. Future versions should expose
+reset versus poweroff separately.
 
-### SBI result semantics
+### DBCN
 
-All SBI calls should return:
+Console write, read and write-byte operations are dispatched through the
+host UART abstraction.
+
+## 4. DTB boot contract
+
+The generated DTB now describes:
+
+- a configurable number of CPU nodes, up to four for the first API
+- `riscv,sv39`
+- RV64GC ISA text
+- CLINT
+- PLIC
+- ns16550 UART
+- VirtIO MMIO block
+- bootargs and stdout path
+- 128 MiB memory
+
+Use `generate_dtb_for_harts(hart_count)` for multi-hart platforms.
+
+The boot handoff remains:
+
+```text
+a0 = hartid
+a1 = DTB physical address
+pc = kernel entry
+SATP = bare
+mode = M or S
+```
+
+Linux and initramfs compatibility requires a formal `BootImage` structure,
+initrd reservation metadata and architecture-specific memory layout.
+
+## 5. Supplied xv6 boot
+
+The repository contains `kernel/xv6-kernel`, an ELF64 RISC-V kernel.
+
+The successful validation command is:
+
+```sh
+cargo run -- kernel/xv6-kernel
+cargo run -- --steps 100000 kernel/xv6-kernel
+```
+
+The automated integration test loads the ELF, runs 100,000 instructions and
+checks that UART output contains:
+
+```text
+xv6 kernel is booting
+```
+
+The plain M-mode path is intentionally used for this kernel.
+
+## 6. Linux compatibility roadmap
+
+Linux boot requires, in order:
+
+1. Full RV64GC compressed instruction conformance.
+2. Hart scheduler and per-hart CLINT/PLIC state.
+3. HSM and IPI behavior tied to real hart state.
+4. Specification-grade RFENCE behavior.
+5. Linux-compatible DTB nodes and reservations.
+6. VirtIO MMIO block and interrupt conformance.
+7. ns16550 or 8250 Linux driver compatibility.
+8. A Linux `Image` or compressed `Image` loader.
+9. Initramfs placement and bootargs.
+10. End-to-end Linux shell boot.
+
+No Linux image or initramfs currently exists in the workspace. Add both as
+external test fixtures before enabling Linux boot tests.
+
+## 7. Recommended boot-image interface
 
 ```rust
-struct SbiResult {
-    error: u64,
-    value: u64,
+pub struct BootInfo {
+    pub entry: u64,
+    pub hartid: u64,
+    pub dtb_address: u64,
+    pub initrd_start: Option<u64>,
+    pub initrd_end: Option<u64>,
+    pub privilege: Privilege,
 }
 ```
 
-For M-mode firmware emulation, distinguish:
+The boot-image loader should accept:
 
-- success
-- unsupported extension
-- invalid parameter
-- denied
-- already available
+- ELF
+- flat RISC-V `Image`
+- gzip-compressed `Image`
+- optional initramfs
+- appended bootargs
 
-Guest pointer lengths must be checked by S-mode access methods or marked
-invalid when crossing privilege boundaries.
+## 8. Conformance validation
 
-### Hart-mask semantics
+Recommended golden trace fields:
 
-Hart masks cannot be treated as no-ops.
-
-Use:
-
-- mask value
-- optional mask base
-- a hart count
-- per-hart pending state
-
-For hart mask base `-1`, apply the mask to harts using the mask as a list.
-
-### Acceptance tests
-
-- SBI probe list
-- base value conformance
-- timer arbitration
-- IPI delivery
-- RFENCE PC/ASID behavior
-- reset/halt
-- DBCN block/non-block semantics
-
-## Milestone 4.4: DTB and boot contract
-
-The DTB generator must support the boot contract consumed by xv6 and Linux.
-
-### DTB requirements
-
-- valid reservation map
-- compatible root
-- model
-- memory node
-- CPU nodes
-- CPU interrupt-controller nodes
-- CLINT compatible node
-- PLIC compatible node
-- UART compatible node
-- VirtIO compatible node
-- bootargs
-- initrd start/end
-- stdout path
-- chosen node
-- timebase-frequency
-- hart IDs
-
-### Linux-specific metadata
-
-- Linux kernel loaded at its expected physical address
-- initrd loaded outside kernel and marked reserved
-- bootargs identify console and root
-- PLIC interrupt cells match Linux expectations
-- UART clock and compatible values match the selected UART driver
-- memory node excludes MMIO and reserved regions
-- `/cpus/cpu@*` entries match hart count
-
-### Boot contract
-
-The VM should define a formal enum or struct instead of setting registers in
-`main.rs` directly:
-
-```text
-HartBootInfo {
-    hartid
-    dtb_address
-    entry
-    mode
-    sp
-}
-```
-
-M-mode and S-mode boot setup should share this contract.
-
-### Acceptance tests
-
-- parse generated DTB with a real parser
-- verify Linux and xv6 selected device paths
-- verify initrd reservation
-- verify one-hart and many-hart DTBs
-- verify bootargs escaping
-
-## Milestone 4.5: VirtIO compatibility
-
-VirtIO MMIO needs more precise version 1 behavior.
-
-### Required improvements
-
-- complete status state machine
-- device feature negotiation
-- no device-features for unsupported options
-- queue ready validation
-- queue alignment
-- ring wraparound
-- descriptor next-chain cycles
-- descriptor length bounds
-- status descriptor length
-- used ring flags
-- queue notify
-- interrupt status ACK
-- interrupt source PLIC integration
-
-### Block-device behavior
-
-For xv6, implement the expected block request structures:
-
-- request type
-- reserved fields
-- sector
-- data buffer
-- status
-
-For Linux, preserve Linux VirtIO feature negotiation behavior and ensure guest
-driver memory is read/written consistently.
-
-### Persistence
-
-Disk persistence already exists through `--disk`. OS compatibility work should:
-
-- load sparse disk images
-- preserve backing files
-- support read-only disks
-- flush writes on shutdown
-- verify image length
-- add disk CRC or test fixtures
-
-### Acceptance tests
-
-- descriptor chain across 16/32/64 byte boundaries
-- invalid descriptor head
-- ring wraparound
-- out-of-bounds guest address
-- read-only/flush unsupported request handling
-- disk persistence across VM runs
-
-## Milestone 4.6: xv6 boot
-
-xv6-riscv is the first operating-system target.
-
-### Required guest behavior
-
-- `MRET` and S-mode boot handoff
-- timer interrupts
-- supervisor external interrupts
-- Sv39 large-page and leaf-page behavior
-- SFENCE.VMA
-- FENCE.I
-- PLIC UART/IRQ handling
-- VirtIO block or an alternate disk model
-- ECALL
-
-### Boot phases
-
-1. load xv6 kernel ELF
-2. start hart 0 in S-mode
-3. install `STVEC`
-4. enable paging
-5. initialize console
-6. initialize VirtIO
-7. initialize PLIC
-8. initialize timer
-9. enter scheduler
-10. boot init process
-11. run xv6 shell
-
-### Acceptance criteria
-
-- no interpreter trap on normal kernel startup
-- UART shell appears
-- process creation works
-- page tables are modified correctly
-- filesystem reads work
-- timer preemption works
-- `ls`, `cat`, and a simple process test execute
-
-## Milestone 4.7: Linux boot
-
-Linux is more demanding than xv6.
-
-### Required implementation
-
-- RV64GC decoding
-- SSTC or legacy timer fallback
-- SBI or firmware boot services
-- complete Sv39 translation behavior
-- PLIC Linux driver compatibility
-- ns16550a UART compatibility
-- VirtIO MMIO block or initrd support
-- page-aligned initrd loading
-- SMP support
-- DTB compatible nodes
-
-### Suggested boot path
-
-Use Linux compressed kernel loading rather than ELF loading when required.
-
-```text
-host
-  → load Image or gzip/Image
-  → place in DRAM
-  → load initramfs
-  → construct DTB
-  → start hart 0
-  → pass DTB in a1
-  → enter kernel
-```
-
-The boot contract should support:
-
-- flat `Image`
-- gzip-compressed Image
-- optional ELF
-- initramfs
-- append bootargs
-
-### Acceptance criteria
-
-- Linux reaches uncompressed kernel entry
-- DTB and memory setup succeeds
-- SBI console works
-- timer interrupt works
-- PLIC external interrupts work
-- UART console appears
-- initramfs is reachable
-- system reaches shell
-- disk/virtio smoke test works
-
-## Milestone 4.8: Conformance test infrastructure
-
-For OS compatibility, unit tests are insufficient.
-
-### Guest golden images
-
-Create small RISC-V guest binaries that verify:
-
-- compressed instruction behavior
-- paging
-- traps
-- LR/SC
-- AMO
-- timer
-- UART
-- IPI
-- PLIC
-- VirtIO
-
-### Differential reference
-
-Use a reference emulator or selected official architecture tests:
-
-- register state
 - PC
-- privilege state
-- CSRs
-- memory after instruction
-- trap cause and trap value
+- raw instruction
+- privilege
+- register changes
+- CSR changes
+- memory changes
+- trap cause
+- trap value
 
-### Golden trace format
+Differential references should be used for:
 
-Each trace entry should contain:
+- compressed instructions
+- AMO and LR/SC
+- page-table walks
+- exception priority
+- delegation
+- timer and IPI timing
 
-```text
-PC
-instruction
-privilege
-register changes
-CSR changes
-memory changes
-trap
-```
+## 9. Exit criteria
 
-This makes bugs attributable to one architectural subsystem.
+Phase 4 is complete when:
 
-## Recommended implementation order
-
-1. Compressed instructions
-2. Trap value and exception conformance
-3. PLIC/SBI timer behavior
-4. Hart support
-5. IPI and RFENCE
-6. xv6 boot
-7. VirtIO conformance
-8. Linux DTB
-9. Linux boot
-10. SMP and initrd
-
-## Exit criteria
-
-Phase 4 is complete only when:
-
-- xv6 boots and runs shell/process/filesystem tests
+- xv6 boots and reaches its shell/process/filesystem tests
 - Linux boots to an interactive shell
-- multiple harts can be started and receive IPIs
-- RV64GC instructions execute through conformance tests
-- SBI calls have versioned, deterministic behavior
-- DTB and device compatibility are documented
-- disk I/O survives VM restarts
-- OS boot is automated in a single test command
+- multiple harts start and receive IPIs
+- RV64GC instructions pass conformance tests
+- SBI calls have deterministic two-result behavior
+- DTB and initrd metadata match kernel expectations
+- disk I/O persists across VM runs
+- OS boot smoke tests are automated

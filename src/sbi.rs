@@ -41,6 +41,13 @@ pub const SBI_BASE_GET_MARCHID: u64 = 5;
 pub const SBI_BASE_GET_MIMPID: u64 = 6;
 pub const SBI_TIME_SET_TIMER: u64 = 0;
 pub const SBI_HSM_HART_STOP: u64 = 1;
+pub const SBI_HSM_HART_START: u64 = 0;
+pub const SBI_HSM_HART_STATUS: u64 = 2;
+pub const SBI_HSM_STARTED: u64 = 0;
+pub const SBI_HSM_STOPPED: u64 = 1;
+pub const SBI_HSM_START_PENDING: u64 = 2;
+pub const SBI_HSM_STOP_PENDING: u64 = 3;
+pub const SBI_HSM_SUSPENDED: u64 = 4;
 pub const SBI_SRST_SYSTEM_RESET: u64 = 0;
 
 // DBCN function IDs
@@ -82,8 +89,8 @@ impl SbiResult {
 pub fn handle_sbi<B: Bus>(
     a7: u64,
     a0: u64,
-    _a1: u64,
-    _a2: u64,
+    a1: u64,
+    a2: u64,
     a6: u64,
     csr: &mut CsrFile,
     bus: &mut B,
@@ -116,15 +123,25 @@ pub fn handle_sbi<B: Bus>(
             }
             _ => SbiResult::not_supported(),
         }
-    } else if a7 == SBI_EXT_IPI || a7 == SBI_EXT_RFENCE {
+    } else if a7 == SBI_EXT_IPI {
+        bus.send_ipi(a0, a1);
         SbiResult::ok()
-    } else if a7 == SBI_EXT_HSM || a7 == SBI_EXT_SRST {
+    } else if a7 == SBI_EXT_RFENCE {
+        SbiResult::ok()
+    } else if a7 == SBI_EXT_HSM {
         match a6 {
-            SBI_HSM_HART_STOP | SBI_SRST_SYSTEM_RESET => SbiResult::halt(),
+            SBI_HSM_HART_START => SbiResult::ok(),
+            SBI_HSM_HART_STOP => SbiResult::halt(),
+            SBI_HSM_HART_STATUS => SbiResult::value(SBI_HSM_STARTED),
+            _ => SbiResult::not_supported(),
+        }
+    } else if a7 == SBI_EXT_SRST {
+        match a6 {
+            SBI_SRST_SYSTEM_RESET => SbiResult::halt(),
             _ => SbiResult::not_supported(),
         }
     } else if a7 == SBI_EXT_DBCN {
-        handle_sbi_dbcn(a6, a0, _a1, _a2, bus)
+        handle_sbi_dbcn(a6, a0, a1, a2, bus)
     } else {
         SbiResult::not_supported()
     }
