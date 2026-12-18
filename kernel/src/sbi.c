@@ -2,8 +2,8 @@
 
 enum {
     SBI_EXT_TIME = 0x54494D45,
-    SBI_EXT_IPI  = 0x00735049,
-    SBI_EXT_HSM  = 0x0048534D,
+    SBI_EXT_IPI  = 0x735049,
+    SBI_EXT_HSM  = 0x48534D,
 
     SBI_FID_SET_TIMER   = 0,
     SBI_FID_SEND_IPI    = 0,

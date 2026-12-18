@@ -306,6 +306,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--max" || a == "--steps")
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse().ok());
+    let disk = args
+        .iter()
+        .position(|a| a == "--disk")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
 
     let mut skip = false;
     let path = args.iter().skip(1).find(|a| {
@@ -314,6 +319,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return false;
         }
         if *a == "--max" || *a == "--steps" {
+            skip = true;
+            return false;
+        }
+        if *a == "--disk" {
             skip = true;
             return false;
         }
@@ -334,6 +343,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut vm = Vm::new(&mut bus, entry);
+    if let Some(path) = disk.as_ref() {
+        vm.bus.load_disk(path)?;
+    }
     if smode {
         boot_smode(&mut vm.cpu, vm.bus, entry);
     }
@@ -341,6 +353,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_debugger(&mut vm);
     } else {
         run_headless(&mut vm, max);
+    }
+    if let Some(path) = disk.as_ref() {
+        vm.bus.save_disk(path)?;
     }
     Ok(())
 }

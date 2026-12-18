@@ -25,6 +25,7 @@ pub struct Cpu {
     pub csr: CsrFile,
     pub halted: bool,
     pub priv_level: Privilege,
+    pub(crate) reservation: Option<u64>,
 }
 
 impl Cpu {
@@ -37,6 +38,7 @@ impl Cpu {
             csr: CsrFile::new(),
             halted: false,
             priv_level: Privilege::M,
+            reservation: None,
         }
     }
 
@@ -113,10 +115,10 @@ impl Cpu {
                     let delegate =
                         self.priv_level <= Privilege::S && (medeleg & (1 << exc_code)) != 0;
                     if delegate && self.priv_level < Privilege::M {
-                        self.take_s_trap(trap, self.pc, 0);
+                        self.take_s_trap(trap, self.pc, result.trap_tval);
                         return StepResult::Ok; // continue at S-mode trap handler
                     } else {
-                        self.take_trap(trap, self.pc, 0);
+                        self.take_trap(trap, self.pc, result.trap_tval);
                     }
                 }
             }

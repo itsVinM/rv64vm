@@ -49,3 +49,16 @@ fn vm_plain_text_load() {
     assert_eq!(entry, DRAM_BASE);
     assert_eq!(bus.read32(DRAM_BASE).unwrap(), 0x02A0_0513);
 }
+
+#[test]
+fn malformed_elf_falls_back_to_raw_bytes() {
+    let mut elf = vec![0u8; 64];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[6] = 1;
+    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+    let (mut bus, entry) = load_binary(&elf);
+    assert_eq!(entry, DRAM_BASE);
+    assert_eq!(bus.dram_mut().data[0], 0x7F);
+}

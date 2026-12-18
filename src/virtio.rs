@@ -64,6 +64,27 @@ impl Virtio {
         }
     }
 
+    #[cfg(feature = "std")]
+    pub fn load_disk(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let data = std::fs::read(path)?;
+        if data.len() > self.disk.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "disk image is larger than 64 MiB",
+            ));
+        }
+        self.disk[..data.len()].copy_from_slice(&data);
+        if data.len() < self.disk.len() {
+            self.disk[data.len()..].fill(0);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    pub fn save_disk(&self, path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(path, &self.disk)
+    }
+
     pub fn read32(&self, offset: u64) -> u32 {
         match offset {
             MAGIC => 0x74726976,
@@ -127,12 +148,18 @@ impl Virtio {
         }
 
         let queue_size = self.queue_number.min(8) as usize;
-        let available_ring_offset = pa_to_off(self.available_ring_addr);
-        let available_index = read_u16(dram, available_ring_offset + 2);
+        let Some(available_ring_offset) = pa_to_off(self.available_ring_addr) else {
+            return;
+        };
+        let Some(available_index) = read_u16(dram, available_ring_offset + 2) else {
+            return;
+        };
 
         while self.last_available_index != available_index {
             let slot = (self.last_available_index as usize) % queue_size;
-            let descriptor_head = read_u16(dram, available_ring_offset + 4 + slot * 2);
+            let Some(descriptor_head) = read_u16(dram, available_ring_offset + 4 + slot * 2) else {
+                return;
+            };
             self.process_chain(descriptor_head, dram);
             self.last_available_index = self.last_available_index.wrapping_add(1);
         }
@@ -147,14 +174,25 @@ impl Virtio {
         let mut descriptor_count = 0usize;
 
         for _ in 0..MAX_DESCRIPTOR_CHAIN {
-            let descriptor_offset =
-                pa_to_off(self.descriptor_table_addr + next_descriptor_index as u64 * 16);
-            descriptors[descriptor_count] = (
-                read_u64(dram, descriptor_offset),
-                read_u32(dram, descriptor_offset + 8),
-            );
-            let flags = read_u16(dram, descriptor_offset + 12);
-            next_descriptor_index = read_u16(dram, descriptor_offset + 14);
+            let Some(descriptor_offset) =
+                pa_to_off(self.descriptor_table_addr + next_descriptor_index as u64 * 16)
+            else {
+                return;
+            };
+            let Some(address) = read_u64(dram, descriptor_offset) else {
+                return;
+            };
+            let Some(length) = read_u32(dram, descriptor_offset + 8) else {
+                return;
+            };
+            let Some(flags) = read_u16(dram, descriptor_offset + 12) else {
+                return;
+            };
+            let Some(next) = read_u16(dram, descriptor_offset + 14) else {
+                return;
+            };
+            descriptors[descriptor_count] = (address, length);
+            next_descriptor_index = next;
             descriptor_count += 1;
 
             if flags & VRING_DESC_F_NEXT == 0 || descriptor_count == 3 {
@@ -166,9 +204,18 @@ impl Virtio {
             return;
         }
 
-        let request_header_offset = pa_to_off(descriptors[0].0);
-        let request_type = read_u32(dram, request_header_offset);
-        let sector_number = read_u64(dram, request_header_offset + 8) as usize;
+        let Some(request_header_offset) = pa_to_off(descriptors[0].0) else {
+            self.push_used(dram, descriptor_head, 0);
+            return;
+        };
+        let Some(request_type) = read_u32(dram, request_header_offset) else {
+            self.push_used(dram, descriptor_head, 0);
+            return;
+        };
+        let Some(sector_number) = read_u64(dram, request_header_offset + 8).map(|v| v as usize) else {
+            self.push_used(dram, descriptor_head, 0);
+            return;
+        };
         let disk_offset = sector_number.saturating_mul(512);
 
         if disk_offset >= self.disk.len() {
@@ -176,20 +223,42 @@ impl Virtio {
             return;
         }
 
-        let data_buffer_offset = pa_to_off(descriptors[1].0);
+        let Some(data_buffer_offset) = pa_to_off(descriptors[1].0) else {
+            self.push_used(dram, descriptor_head, 0);
+            return;
+        };
         let transfer_length = (descriptors[1].1 as usize).min(self.disk.len() - disk_offset);
 
         if request_type == 0 {
-            dram[data_buffer_offset..data_buffer_offset + transfer_length]
-                .copy_from_slice(&self.disk[disk_offset..disk_offset + transfer_length]);
+            let Some(end) = data_buffer_offset.checked_add(transfer_length) else {
+                self.push_used(dram, descriptor_head, 0);
+                return;
+            };
+            let Some(dst) = dram.get_mut(data_buffer_offset..end) else {
+                self.push_used(dram, descriptor_head, 0);
+                return;
+            };
+            dst.copy_from_slice(&self.disk[disk_offset..disk_offset + transfer_length]);
+        } else if request_type == 1 {
+            let Some(end) = data_buffer_offset.checked_add(transfer_length) else {
+                self.push_used(dram, descriptor_head, 0);
+                return;
+            };
+            let Some(src) = dram.get(data_buffer_offset..end) else {
+                self.push_used(dram, descriptor_head, 0);
+                return;
+            };
+            self.disk[disk_offset..disk_offset + transfer_length].copy_from_slice(src);
         } else {
-            self.disk[disk_offset..disk_offset + transfer_length]
-                .copy_from_slice(&dram[data_buffer_offset..data_buffer_offset + transfer_length]);
+            self.push_used(dram, descriptor_head, 0);
+            return;
         }
 
         if descriptor_count == 3 {
-            let status_offset = pa_to_off(descriptors[2].0);
-            if status_offset < dram.len() {
+            if let Some(status_offset) = pa_to_off(descriptors[2].0) {
+                if status_offset >= dram.len() {
+                    return;
+                }
                 dram[status_offset] = 0;
             }
         }
@@ -198,8 +267,12 @@ impl Virtio {
     }
 
     fn push_used(&mut self, dram: &mut [u8], descriptor_head: u16, transfer_length: u32) {
-        let used_ring_offset = pa_to_off(self.used_ring_addr);
-        let used_index = read_u16(dram, used_ring_offset + 2);
+        let Some(used_ring_offset) = pa_to_off(self.used_ring_addr) else {
+            return;
+        };
+        let Some(used_index) = read_u16(dram, used_ring_offset + 2) else {
+            return;
+        };
         let slot = (used_index as usize) % self.queue_number.min(8) as usize;
         let entry_offset = used_ring_offset + 4 + slot * 8;
 
@@ -209,8 +282,10 @@ impl Virtio {
     }
 }
 
-fn pa_to_off(physical_address: u64) -> usize {
-    (physical_address - DRAM_BASE) as usize
+fn pa_to_off(physical_address: u64) -> Option<usize> {
+    physical_address.checked_sub(DRAM_BASE)
+        .and_then(|off| usize::try_from(off).ok())
+        .filter(|off| *off < 128 * 1024 * 1024)
 }
 
 fn set_low(value: u64, low: u32) -> u64 {
@@ -221,22 +296,39 @@ fn set_high(value: u64, high: u32) -> u64 {
     (value & 0x0000_0000_FFFF_FFFF) | ((high as u64) << 32)
 }
 
-fn read_u16(dram: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(dram[offset..offset + 2].try_into().unwrap())
+fn read_u16(dram: &[u8], offset: usize) -> Option<u16> {
+    let bytes = dram.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
 }
 
-fn read_u32(dram: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(dram[offset..offset + 4].try_into().unwrap())
+fn read_u32(dram: &[u8], offset: usize) -> Option<u32> {
+    let bytes = dram.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
-fn read_u64(dram: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(dram[offset..offset + 8].try_into().unwrap())
+fn read_u64(dram: &[u8], offset: usize) -> Option<u64> {
+    let bytes = dram.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
-fn write_u16(dram: &mut [u8], offset: usize, value: u16) {
-    dram[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+fn write_u16(dram: &mut [u8], offset: usize, value: u16) -> bool {
+    let Some(end) = offset.checked_add(2) else {
+        return false;
+    };
+    let Some(dst) = dram.get_mut(offset..end) else {
+        return false;
+    };
+    dst.copy_from_slice(&value.to_le_bytes());
+    true
 }
 
-fn write_u32(dram: &mut [u8], offset: usize, value: u32) {
-    dram[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+fn write_u32(dram: &mut [u8], offset: usize, value: u32) -> bool {
+    let Some(end) = offset.checked_add(4) else {
+        return false;
+    };
+    let Some(dst) = dram.get_mut(offset..end) else {
+        return false;
+    };
+    dst.copy_from_slice(&value.to_le_bytes());
+    true
 }

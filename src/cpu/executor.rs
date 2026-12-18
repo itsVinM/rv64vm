@@ -1,7 +1,7 @@
 use crate::cpu::csr::{
     csr_access_ok, CsrFile, CsrOp, Privilege, CSR_MEPC, CSR_MSTATUS, CSR_SATP, CSR_SEPC,
     MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_SIE, MSTATUS_SPIE, MSTATUS_SPP, SATP_MODE_BARE,
-    SATP_MODE_SV39, SATP_PPN,
+    SATP_MODE_SV39, SATP_PPN, CSR_PMPCFG0, CSR_PMPADDR0,
 };
 use crate::cpu::decoder::{AmoOp, BOp, COp, Inst, IOp, LOp, ROp, SOp};
 use crate::cpu::Cpu;
@@ -64,6 +64,7 @@ fn sext(v: u64, w: u64) -> u64 {
 pub struct ExecResult {
     pub next_pc: u64,
     pub trap: Option<TrapCause>,
+    pub trap_tval: u64,
     pub halt: bool,
     pub new_priv: Option<Privilege>,
 }
@@ -89,17 +90,73 @@ const PTE_R: u64 = 1 << 1;
 const PTE_W: u64 = 1 << 2;
 const PTE_X: u64 = 1 << 3;
 const PTE_U: u64 = 1 << 4;
-const _PTE_A: u64 = 1 << 6;
-const _PTE_D: u64 = 1 << 7;
+const PTE_A: u64 = 1 << 6;
+const PTE_D: u64 = 1 << 7;
+
+fn pmp_check(csr: &CsrFile, addr: u64, access: AccessType) -> bool {
+    let mut matched = false;
+    let mut allowed = false;
+
+    for i in 0..64usize {
+        let cfg_addr = CSR_PMPCFG0 + i / 8;
+        let cfg = ((csr.read(cfg_addr, Privilege::M) >> ((i % 8) * 8)) & 0xFF) as u8;
+        let mode = (cfg >> 3) & 3;
+        if mode == 0 {
+            continue;
+        }
+
+        let pmpaddr = csr.read(CSR_PMPADDR0 + i, Privilege::M);
+        let pmpaddr = pmpaddr << 2;
+        let (start, end) = match mode {
+            1 => {
+                let prev = if i == 0 {
+                    0
+                } else {
+                    csr.read(CSR_PMPADDR0 + i - 1, Privilege::M) << 2
+                };
+                (prev, pmpaddr)
+            }
+            2 => (pmpaddr, pmpaddr.wrapping_add(4)),
+            3 => {
+                let raw_pmpaddr = csr.read(CSR_PMPADDR0 + i, Privilege::M);
+                let size = 8u64 << raw_pmpaddr.trailing_ones();
+                let start = pmpaddr & !(size - 1);
+                (start, start.wrapping_add(size))
+            }
+            _ => continue,
+        };
+
+        if addr >= start && addr < end {
+            matched = true;
+            let r = cfg & 1 != 0;
+            let w = cfg & 2 != 0;
+            let x = cfg & 4 != 0;
+            allowed = match access {
+                AccessType::Fetch => x,
+                AccessType::Read => r,
+                AccessType::Write => w,
+            };
+            break;
+        }
+    }
+
+    !matched || allowed
+}
 
 fn translate<B: Bus>(
     va: u64,
     priv_level: Privilege,
     bus: &B,
-    satp: u64,
-    mstatus: u64,
+    csr: &CsrFile,
     access_type: AccessType,
 ) -> Result<u64, TrapCause> {
+    let satp = csr_satp(csr);
+    let mstatus = csr_mstatus(csr);
+    if priv_level != Privilege::M {
+        if !pmp_check(csr, va, access_type) {
+            return Err(page_fault(access_type));
+        }
+    }
     if priv_level == Privilege::M {
         return Ok(va);
     }
@@ -146,10 +203,16 @@ fn translate<B: Bus>(
     if pte & (PTE_R | PTE_W | PTE_X) == 0 {
         return Err(page_fault(access_type));
     }
+    if pte & PTE_A == 0 {
+        return Err(page_fault(access_type));
+    }
+    if access_type == AccessType::Write && pte & PTE_D == 0 {
+        return Err(page_fault(access_type));
+    }
 
     // Permission check with SUM and MXR
     let user_page = (pte & PTE_U) != 0;
-    let readable = pte & (PTE_R | PTE_X) != 0 || (mxr != 0 && pte & PTE_X != 0);
+    let readable = pte & PTE_R != 0 || (mxr != 0 && pte & PTE_X != 0);
     let writable = pte & (PTE_R | PTE_W) == (PTE_R | PTE_W);
 
     if priv_level == Privilege::U && !user_page {
@@ -198,8 +261,7 @@ pub(crate) fn fetch_phys<B: Bus>(cpu: &Cpu, bus: &B) -> Result<u64, TrapCause> {
         cpu.pc,
         cpu.priv_level,
         bus,
-        csr_satp(csr),
-        csr_mstatus(csr),
+        csr,
         AccessType::Fetch,
     )
 }
@@ -222,7 +284,7 @@ fn mem_op<T, B: Bus, F>(
 where
     F: FnOnce(&mut B, u64) -> Result<T, TrapCause>,
 {
-    let pa = translate(addr, priv_level, bus, csr_satp(csr), csr_mstatus(csr), access)?;
+    let pa = translate(addr, priv_level, bus, csr, access)?;
     op(bus, pa)
 }
 
@@ -238,6 +300,7 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
     let csr = &mut cpu.csr;
     let mut next_pc = pc.wrapping_add(4);
     let mut trap: Option<TrapCause> = None;
+    let mut trap_tval = 0u64;
     let mut halt = false;
     let mut new_priv: Option<Privilege> = None;
 
@@ -292,6 +355,11 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 LOp::Lhu => (16, false),
                 LOp::Lwu => (32, false),
             };
+            let alignment = w / 8;
+            if alignment > 1 && addr & (alignment - 1) != 0 {
+                trap = Some(TrapCause::LoadAddressMisaligned);
+                trap_tval = addr;
+            } else {
             match mem_op(addr, priv_level, csr, bus, AccessType::Read, |b, pa| match w {
                 8 => b.read8(pa).map(|v| v as u64),
                 16 => b.read16(pa).map(|v| v as u64),
@@ -299,7 +367,11 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 _ => b.read64(pa).map(|v| v as u64),
             }) {
                 Ok(v) => set!(rd, if se { sext(v, w) } else { v }),
-                Err(e) => trap = Some(e),
+                Err(e) => {
+                    trap = Some(e);
+                    trap_tval = addr;
+                }
+            }
             }
         }
 
@@ -312,6 +384,16 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 SOp::Sd => 64,
             };
             let v = reg!(rs2);
+            let alignment = match op {
+                SOp::Sb => 1,
+                SOp::Sh => 2,
+                SOp::Sw => 4,
+                SOp::Sd => 8,
+            };
+            if addr & (alignment - 1) != 0 {
+                trap = Some(TrapCause::StoreAddressMisaligned);
+                trap_tval = addr;
+            } else {
             if let Err(e) = mem_op(addr, priv_level, csr, bus, AccessType::Write, |b, pa| match w {
                 8 => b.write8(pa, v as u8),
                 16 => b.write16(pa, v as u16),
@@ -319,6 +401,8 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 _ => b.write64(pa, v),
             }) {
                 trap = Some(e);
+                trap_tval = addr;
+            }
             }
         }
 
@@ -392,10 +476,22 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
 
         Inst::Amo { op, rd, rs1, rs2, .. } => {
             let addr = reg!(rs1);
+            let required_alignment = match op {
+                AmoOp::LrW | AmoOp::ScW | AmoOp::AmoaddW | AmoOp::AmoswapW => 4,
+                AmoOp::LrD | AmoOp::ScD => 8,
+            };
+            if addr & (required_alignment - 1) != 0 {
+                trap = Some(match op {
+                    AmoOp::LrW | AmoOp::LrD => TrapCause::LoadAddressMisaligned,
+                    _ => TrapCause::StoreAddressMisaligned,
+                });
+                trap_tval = addr;
+            } else {
             let access = match op {
                 AmoOp::LrW | AmoOp::LrD => AccessType::Read,
                 _ => AccessType::Write,
             };
+            let reserved = cpu.reservation == Some(addr);
             let r = mem_op(addr, priv_level, csr, bus, access, |b, pa| match op {
                 AmoOp::AmoaddW => {
                     let old = b.read32(pa)?;
@@ -409,18 +505,34 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 }
                 AmoOp::LrW => Ok(b.read32(pa)? as i32 as i64 as u64),
                 AmoOp::ScW => {
+                    if !reserved {
+                        return Ok(1);
+                    }
                     b.write32(pa, reg!(rs2) as u32)?;
                     Ok(0)
                 }
                 AmoOp::LrD => b.read64(pa),
                 AmoOp::ScD => {
+                    if !reserved {
+                        return Ok(1);
+                    }
                     b.write64(pa, reg!(rs2))?;
                     Ok(0)
                 }
             });
+            let reservation_success = r.is_ok();
             match r {
                 Ok(v) => set!(rd, v),
-                Err(e) => trap = Some(e),
+                Err(e) => {
+                    trap = Some(e);
+                    trap_tval = addr;
+                }
+            }
+            match op {
+                AmoOp::LrW | AmoOp::LrD if reservation_success => cpu.reservation = Some(addr),
+                AmoOp::ScW | AmoOp::ScD => cpu.reservation = None,
+                _ => cpu.reservation = None,
+            }
             }
         }
 
@@ -453,6 +565,9 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
             halt = true;
         }
         Inst::Fence => {}
+        Inst::FenceI => {}
+        Inst::SfenceVma => {}
+        Inst::Wfi => {}
 
         Inst::Mret => {
             if priv_level != Privilege::M {
@@ -492,13 +607,17 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
             }
         }
 
-        Inst::Illegal(raw) => trap = Some(TrapCause::IllegalInstruction(raw)),
+        Inst::Illegal(raw) => {
+            trap = Some(TrapCause::IllegalInstruction(raw));
+            trap_tval = raw as u64;
+        }
     }
 
 
     ExecResult {
         next_pc,
         trap,
+        trap_tval,
         halt,
         new_priv,
     }

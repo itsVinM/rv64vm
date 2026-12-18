@@ -248,14 +248,14 @@ void shell(void)
         /* usermode — load and run a tiny U-mode program */
         else if (streq(line, "usermode")) {
             static const u32 user_code[] = {
-                0x04000113, /* li a7, 64        (SYS_WRITE) */
-                0x00100093, /* li a0, 1         (fd=stdout) */
-                0xC00000B7, /* lui a1, 0xC000   */
-                0x10008893, /* addi a1, a1, 0x100 (msg addr) */
-                0x013000D3, /* li a2, 19        (msg length) */
+                0x04000893, /* li a7, 64        (SYS_WRITE) */
+                0x00100513, /* li a0, 1         (fd=stdout) */
+                0xC00005B7, /* lui a1, 0xC000   */
+                0x10058593, /* addi a1, a1, 0x100 (msg addr) */
+                0x01300613, /* li a2, 19        (msg length) */
                 0x00000073, /* ecall            (write) */
-                0x05D00113, /* li a7, 93        (SYS_EXIT) */
-                0x00000093, /* li a0, 0         (exit code) */
+                0x05D00893, /* li a7, 93        (SYS_EXIT) */
+                0x00000513, /* li a0, 0         (exit code) */
                 0x00000073, /* ecall            (exit) */
             };
             static const char user_msg[] = "Hello from U-mode!\n";

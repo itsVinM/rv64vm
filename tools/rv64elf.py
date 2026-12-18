@@ -189,6 +189,10 @@ class Elf:
         for p in self._phdrs:
             if p.p_type != PT_LOAD:
                 continue
-            if p.p_vaddr < base or p.p_vaddr + p.p_memsz > end:
+            if p.p_filesz > p.p_memsz:
+                return False
+            if p.p_offset > len(self._data) or p.p_filesz > len(self._data) - p.p_offset:
+                return False
+            if p.p_vaddr < base or p.p_memsz > end - p.p_vaddr:
                 return False
         return True

@@ -154,6 +154,8 @@ struct Plic {
     pending: u64,
     m_enabled: u64,
     s_enabled: u64,
+    m_threshold: u32,
+    s_threshold: u32,
 }
 
 impl Plic {
@@ -163,6 +165,8 @@ impl Plic {
             pending: 0,
             m_enabled: 0,
             s_enabled: 0,
+            m_threshold: 0,
+            s_threshold: 0,
         }
     }
 
@@ -172,7 +176,21 @@ impl Plic {
         } else {
             self.s_enabled
         };
-        let active = self.pending & en;
+        let threshold = if context == 0 {
+            self.m_threshold
+        } else {
+            self.s_threshold
+        };
+        let mut active = self.pending & en;
+        for irq in 1..64 {
+            let bit = 1u64 << irq;
+            if active & bit != 0
+                && (irq as usize) < self.priority.len()
+                && self.priority[irq as usize] <= threshold
+            {
+                active &= !(1u64 << irq);
+            }
+        }
         if active == 0 {
             0
         } else {
@@ -196,9 +214,9 @@ impl Plic {
             0x2004 => (self.m_enabled >> 32) as u32,
             0x2080 => self.s_enabled as u32,
             0x2084 => (self.s_enabled >> 32) as u32,
-            0x20_0000 => 0, // M-threshold (ignored)
+            0x20_0000 => self.m_threshold,
             0x20_0004 => self.claim(0),
-            0x201_000 => 0, // S-threshold (ignored)
+            0x201_000 => self.s_threshold,
             0x201_004 => self.claim(1),
             _ => 0,
         }
@@ -220,6 +238,8 @@ impl Plic {
             0x2084 => {
                 self.s_enabled = (self.s_enabled & 0x0000_0000_FFFF_FFFF) | ((val as u64) << 32)
             }
+            0x20_0000 => self.m_threshold = val,
+            0x201_000 => self.s_threshold = val,
             0x20_0004 if (1..64).contains(&val) => {
                 self.pending &= !(1u64 << (val - 1));
             }
@@ -300,6 +320,16 @@ impl Mmu {
         &mut self.dram
     }
 
+    #[cfg(feature = "std")]
+    pub fn load_disk(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        self.virtio.load_disk(path)
+    }
+
+    #[cfg(feature = "std")]
+    pub fn save_disk(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.virtio.save_disk(path)
+    }
+
     pub fn tick(&mut self) {
         self.clint.mtime = self.clint.mtime.wrapping_add(1);
     }
@@ -371,16 +401,7 @@ impl Mmu {
             }
             CLINT_BASE..=CLINT_END => {
                 let off = addr - CLINT_BASE;
-                #[cfg(feature = "std")]
-                let old = self.clint.mtimecmp;
                 self.clint.write(off, val);
-                #[cfg(feature = "std")]
-                if off == 0x4000 || off == 0x4004 {
-                    eprintln!(
-                        "CLINT write32 mtimecmp off={:#x}: {:#x} -> {:#x} (old={:#x}) mtime={:#x}",
-                        off, old, self.clint.mtimecmp, old, self.clint.mtime
-                    );
-                }
                 Ok(())
             }
             PLIC_BASE..=PLIC_END => {
@@ -417,16 +438,7 @@ impl Mmu {
             }
             CLINT_BASE..=CLINT_END => {
                 let off = addr - CLINT_BASE;
-                #[cfg(feature = "std")]
-                let old = self.clint.mtimecmp;
                 self.clint.write64(off, val);
-                #[cfg(feature = "std")]
-                if off == 0x4000 {
-                    eprintln!(
-                        "CLINT write64 mtimecmp: {:#x} -> {:#x} (old={:#x}) mtime={:#x}",
-                        old, self.clint.mtimecmp, old, self.clint.mtime
-                    );
-                }
                 Ok(())
             }
             _ => {

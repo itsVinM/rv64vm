@@ -4,11 +4,15 @@ pub const CSR_MEDELEG: usize = 0x302;
 pub const CSR_MIDELEG: usize = 0x303;
 pub const CSR_MIE: usize = 0x304;
 pub const CSR_MTVEC: usize = 0x305;
+pub const CSR_MCOUNTEREN: usize = 0x306;
 pub const CSR_MENVCFG: usize = 0x30A;
 pub const CSR_MEPC: usize = 0x341;
 pub const CSR_MCAUSE: usize = 0x342;
 pub const CSR_MTVAL: usize = 0x343;
 pub const CSR_MIP: usize = 0x344;
+
+pub const CSR_PMPCFG0: usize = 0x3A0;
+pub const CSR_PMPADDR0: usize = 0x3B0;
 
 pub const CSR_SSTATUS: usize = 0x100;
 pub const CSR_SIE: usize = 0x104;
@@ -19,6 +23,7 @@ pub const CSR_SCAUSE: usize = 0x142;
 pub const CSR_STVAL: usize = 0x143;
 pub const CSR_SIP: usize = 0x144;
 pub const CSR_SATP: usize = 0x180;
+pub const CSR_SCOUNTEREN: usize = 0x106;
 
 pub const CSR_CYCLE: usize = 0xC00;
 pub const CSR_TIME: usize = 0xC01;
@@ -76,6 +81,8 @@ impl CsrFile {
         s.regs[CSR_MEDELEG] = (1 << 3) | (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 15); // delegate exceptions to S-mode
         s.regs[CSR_MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP;
         s.regs[CSR_MENVCFG] = MENVCFG_STCE; // enable SSTC: S-mode can access stimecmp
+        s.regs[CSR_MCOUNTEREN] = 0x7;
+        s.regs[CSR_SCOUNTEREN] = 0x7;
         s
     }
 
@@ -87,9 +94,34 @@ impl CsrFile {
             CSR_SSTATUS => self.regs[CSR_MSTATUS] & SSTATUS_MASK,
             CSR_SIE => self.regs[CSR_MIE] & self.regs[CSR_MIDELEG],
             CSR_SIP => self.regs[CSR_MIP] & self.regs[CSR_MIDELEG],
+            CSR_SCOUNTEREN => self.regs[CSR_SCOUNTEREN],
             CSR_SATP if priv_level == Privilege::S => self.regs[CSR_SATP],
-            CSR_TIME => self.regs[CSR_CYCLE], // time = cycle count
-            CSR_CYCLE | CSR_INSTRET => self.regs[addr],
+            CSR_TIME => {
+                let bit = 1 << (CSR_TIME - CSR_CYCLE);
+                if priv_level == Privilege::M
+                    || priv_level == Privilege::S && self.regs[CSR_MCOUNTEREN] & bit != 0
+                    || priv_level == Privilege::U
+                        && self.regs[CSR_MCOUNTEREN] & bit != 0
+                        && self.regs[CSR_SCOUNTEREN] & bit != 0
+                {
+                    self.regs[CSR_CYCLE]
+                } else {
+                    0
+                }
+            }
+            CSR_CYCLE | CSR_INSTRET => {
+                if priv_level == Privilege::M
+                    || (priv_level == Privilege::S
+                        && self.regs[CSR_MCOUNTEREN] & (1 << (addr - CSR_CYCLE)) != 0)
+                    || (priv_level == Privilege::U
+                        && self.regs[CSR_MCOUNTEREN] & (1 << (addr - CSR_CYCLE)) != 0
+                        && self.regs[CSR_SCOUNTEREN] & (1 << (addr - CSR_CYCLE)) != 0)
+                {
+                    self.regs[addr]
+                } else {
+                    0
+                }
+            }
             CSR_STIMECMP if priv_level <= Privilege::S => {
                 if priv_level == Privilege::S && !self.sstc_enabled() {
                     0
@@ -112,6 +144,9 @@ impl CsrFile {
         }
         match addr {
             CSR_CYCLE | CSR_TIME | CSR_INSTRET => {}
+            CSR_SCOUNTEREN if priv_level == Privilege::S => {
+                self.regs[CSR_SCOUNTEREN] = val & 0x7;
+            }
             CSR_SSTATUS => {
                 self.regs[CSR_MSTATUS] =
                     (self.regs[CSR_MSTATUS] & !SSTATUS_MASK) | (val & SSTATUS_MASK);

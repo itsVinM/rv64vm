@@ -118,6 +118,9 @@ pub enum Inst {
     Ecall,
     Ebreak,
     Fence,
+    FenceI,
+    SfenceVma,
+    Wfi,
     Mret,
     Sret,
     Illegal(u32),
@@ -352,7 +355,11 @@ fn decode_system(raw: u32) -> Inst {
         0x00100073 => return Inst::Ebreak,
         0x30200073 => return Inst::Mret,
         0x10200073 => return Inst::Sret,
+        0x10500073 => return Inst::Wfi,
         _ => {}
+    }
+    if (raw & 0xFE007FFF) == 0x12000073 {
+        return Inst::SfenceVma;
     }
     let op = match Funct3::get(raw) {
         1 => COp::Csrrw,
@@ -365,8 +372,11 @@ fn decode_system(raw: u32) -> Inst {
     };
     Inst::Csr { op, rd: Rd::get(raw) as u8, src: Rs1::get(raw) as u8, csr: CsrBits::get(raw) as u16 }
 }
-fn decode_fence(_raw: u32) -> Inst {
-    Inst::Fence
+fn decode_fence(raw: u32) -> Inst {
+    match raw {
+        0x0000100F => Inst::FenceI,
+        _ => Inst::Fence,
+    }
 }
 fn decode_illegal(raw: u32) -> Inst {
     Inst::Illegal(raw)
@@ -562,10 +572,11 @@ mod tests {
             (0x00100073, Inst::Ebreak),
             (0x30200073, Inst::Mret),
             (0x10200073, Inst::Sret),
-            (0x10500073, Inst::Fence), // wfi
+            (0x10500073, Inst::Wfi),
             (0x0FF0000F, Inst::Fence),
-            (0x12000073, Inst::Fence), // sfence.vma
-            (0x12050073, Inst::Fence),
+            (0x12000073, Inst::SfenceVma),
+            (0x12050073, Inst::SfenceVma),
+            (0x0000100F, Inst::FenceI),
         ]);
     }
 

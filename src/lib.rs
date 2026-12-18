@@ -189,18 +189,36 @@ fn load_elf(bytes: &[u8]) -> Option<(Vec<u8>, u64)> {
     let mut flat = vec![0u8; dram_size];
 
     for idx in 0..phnum {
-        let off = phoff + idx * phentsize;
-        let p_type = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?);
-        if p_type != 1 { continue; }
-        let p_offset = u64::from_le_bytes(bytes.get(off + 8..off + 16)?.try_into().ok()?) as usize;
-        let p_vaddr = u64::from_le_bytes(bytes.get(off + 16..off + 24)?.try_into().ok()?) as usize;
-        let p_filesz = u64::from_le_bytes(bytes.get(off + 32..off + 40)?.try_into().ok()?) as usize;
-        let p_memsz = u64::from_le_bytes(bytes.get(off + 40..off + 48)?.try_into().ok()?) as usize;
-        if p_vaddr < DRAM_BASE as usize || p_vaddr + p_memsz > DRAM_END as usize {
+        let off = phoff.checked_add(idx.checked_mul(phentsize)?)?;
+        if off.checked_add(phentsize)? > bytes.len() {
             return None;
         }
-        flat[p_vaddr - DRAM_BASE as usize..p_vaddr - DRAM_BASE as usize + p_filesz]
-            .copy_from_slice(&bytes[p_offset..p_offset + p_filesz]);
+        let p_type = u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?);
+        if p_type != 1 { continue; }
+        let p_offset = u64::from_le_bytes(bytes.get(off + 8..off + 16)?.try_into().ok()?);
+        let p_vaddr = u64::from_le_bytes(bytes.get(off + 16..off + 24)?.try_into().ok()?);
+        let p_filesz = u64::from_le_bytes(bytes.get(off + 32..off + 40)?.try_into().ok()?);
+        let p_memsz = u64::from_le_bytes(bytes.get(off + 40..off + 48)?.try_into().ok()?);
+        if p_filesz > p_memsz {
+            return None;
+        }
+        if p_vaddr < DRAM_BASE || p_vaddr.checked_add(p_memsz)? > DRAM_END {
+            return None;
+        }
+        let p_offset = usize::try_from(p_offset).ok()?;
+        let p_vaddr = usize::try_from(p_vaddr).ok()?;
+        let p_filesz = usize::try_from(p_filesz).ok()?;
+        let p_memsz = usize::try_from(p_memsz).ok()?;
+        let file_end = p_offset.checked_add(p_filesz)?;
+        if file_end > bytes.len() {
+            return None;
+        }
+        let dst_start = p_vaddr.checked_sub(DRAM_BASE as usize)?;
+        let dst_end = dst_start.checked_add(p_filesz)?;
+        if dst_end > flat.len() || dst_start.checked_add(p_memsz)? > flat.len() {
+            return None;
+        }
+        flat[dst_start..dst_end].copy_from_slice(&bytes[p_offset..file_end]);
     }
     Some((flat, entry))
 }

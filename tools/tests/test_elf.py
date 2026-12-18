@@ -135,6 +135,12 @@ class ElfReaderTests(unittest.TestCase):
         elf = Elf.open(build(with_shstrtab=True))
         self.assertEqual([n for n, _ in elf.named_sections()], [".text", ".bss"])
 
+    def test_corrupted_phdr_metadata_is_rejected(self):
+        data = bytearray(build())
+        struct.pack_into("<Q", data, 32, len(data) + 4096)
+        with self.assertRaisesRegex(ElfError, "program"):
+            Elf.open(bytes(data))
+
 
 if __name__ == "__main__":
     unittest.main()

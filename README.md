@@ -28,6 +28,7 @@ cargo run -- --sbi --debug kernel/build/kernel.elf
 | `--sbi` / `-s` | Boot S-mode with DTB + SBI |
 | `--debug` / `-d` | Interactive debugger |
 | `--max` / `--steps` `<n>` | Headless run capped at n instructions |
+| `--disk` `<image>` | Load and persist a 64 MiB VirtIO disk image |
 
 Boot contract for S-mode kernels: PC starts at `0x80200000` in S-mode with
 `a0 = hartid`, `a1 = DTB physical address`.
@@ -97,6 +98,12 @@ python3 -m unittest discover -s tools                      # unit tests
 ```
 
 `tools/rv64elf.py` is a small stdlib-only ELF64 reader used by `elfdump`.
+
+## Architecture documentation
+
+See the [documentation index](doc/README.md) for subsystem descriptions,
+architecture decisions, boot flows, testing guidance, and the detailed
+[Phase 4 OS compatibility plan](doc/phase-4-os-compatibility.md).
 
 ## Live debugger
 <img src="debug.png" alt="rv64vm interactive debugger" width="500">
