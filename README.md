@@ -98,3 +98,6 @@ python3 -m unittest discover -s tools                      # unit tests
 
 `tools/rv64elf.py` is a small stdlib-only ELF64 reader used by `elfdump`.
 
+## Live debugger
+<img src="debug.png" alt="rv64vm interactive debugger" width="500">
+
