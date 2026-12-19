@@ -597,7 +597,7 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
             new_ms &= !(MSTATUS_SIE | MSTATUS_SPP | MSTATUS_SPIE);
             new_ms |= spie << 1; // SIE = SPIE
             new_ms |= 1 << 5; // SPIE = 1
-            new_ms |= spp << 8; // preserve SPP for priv update
+            // SPP is cleared to U-mode after xRET (spec); new_priv uses old spp.
             if priv_level < Privilege::S {
                 trap = Some(TrapCause::IllegalInstruction(0x10200073));
             } else {
@@ -793,5 +793,22 @@ mod tests {
         let mut bus = Mmu::new(&[]);
         let res = execute(&mut cpu, &mut bus, Inst::Sret);
         assert_eq!(res.trap, Some(TrapCause::IllegalInstruction(0x10200073)));
+    }
+
+    #[test]
+    fn sret_returns_to_spp_and_clears_spp() {
+        use crate::cpu::csr::{CSR_SEPC, MSTATUS_SIE, MSTATUS_SPIE, MSTATUS_SPP};
+        let mut cpu = Cpu::new(0);
+        cpu.priv_level = Privilege::S;
+        let mut bus = Mmu::new(&[]);
+        cpu.csr.write(CSR_SEPC, 0x2000, Privilege::S);
+        cpu.csr.write(CSR_MSTATUS, MSTATUS_SPP | MSTATUS_SPIE, Privilege::M);
+        let res = execute(&mut cpu, &mut bus, Inst::Sret);
+        assert!(res.trap.is_none());
+        assert_eq!(res.next_pc, 0x2000);
+        assert_eq!(res.new_priv, Some(Privilege::S));
+        let ms = cpu.csr.read(CSR_MSTATUS, Privilege::M);
+        assert_eq!(ms & MSTATUS_SPP, 0, "SPP must be cleared after sret");
+        assert_ne!(ms & MSTATUS_SIE, 0, "SIE takes the old SPIE value");
     }
 }

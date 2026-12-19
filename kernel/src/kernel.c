@@ -42,8 +42,8 @@ void kmain(u64 hartid, u64 dtb)
     /* 2. Write stack canary */
     _stack_canary[0] = STACK_CANARY;
 
-    /* 3. Install S-mode trap handler */
-    csr_write(CSR_STVEC, (u64)(uintptr_t)trap_handler);
+    /* 3. Install S-mode trap handler (trap_entry trampoline) */
+    csr_write(CSR_STVEC, (u64)(uintptr_t)trap_entry);
 
     /* Check stack canary */
     if (_stack_canary[0] != STACK_CANARY)
@@ -248,15 +248,16 @@ void shell(void)
         /* usermode — load and run a tiny U-mode program */
         else if (streq(line, "usermode")) {
             static const u32 user_code[] = {
-                0x04000893, /* li a7, 64        (SYS_WRITE) */
-                0x00100513, /* li a0, 1         (fd=stdout) */
-                0xC00005B7, /* lui a1, 0xC000   */
-                0x10058593, /* addi a1, a1, 0x100 (msg addr) */
-                0x01300613, /* li a2, 19        (msg length) */
-                0x00000073, /* ecall            (write) */
-                0x05D00893, /* li a7, 93        (SYS_EXIT) */
-                0x00000513, /* li a0, 0         (exit code) */
-                0x00000073, /* ecall            (exit) */
+                0x04000893, /* li a7, 64         (SYS_WRITE) */
+                0x00100513, /* li a0, 1          (fd=stdout) */
+                0xC00015B7, /* lui a1, 0xC0001   (sign-extends bit 31) */
+                0x02059593, /* slli a1, a1, 32   (clear upper 32 bits) */
+                0x0205D593, /* srli a1, a1, 32   (buf = 0xC0001000) */
+                0x01300613, /* li a2, 19         (msg length) */
+                0x00000073, /* ecall             (write) */
+                0x05D00893, /* li a7, 93         (SYS_EXIT) */
+                0x00000513, /* li a0, 0          (exit code) */
+                0x00000073, /* ecall             (exit) */
             };
             static const char user_msg[] = "Hello from U-mode!\n";
 
@@ -266,10 +267,16 @@ void shell(void)
                                   (1ULL << 6) | (1ULL << 7);  /* ACCESSED | DIRTY */
 
             /* VA 0xC000_0000 → PA 0x8001_0000 (inside DRAM).
-             * vpn2=3 (root entry [3] is free — not covered by gigapages). */
+             * vpn2=3 (root entry [3] is free — not covered by gigapages).
+             * Pages: 0 = code, 1 = message buffer, 2 = user stack. */
             mmu_map_4k(root, 0xC0000000ULL, 0x80010000ULL, map_flags);
             mmu_map_4k(root, 0xC0001000ULL, 0x80011000ULL, map_flags);
+            mmu_map_4k(root, 0xC0002000ULL, 0x80012000ULL, map_flags);
             __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+
+            /* S-mode copies into (and syscalls read from) U pages require
+             * sstatus.SUM; clear it again once we are back in S-mode. */
+            csr_set(CSR_SSTATUS, 1ULL << 18);
 
             /* Copy user program to 0xC000_0000 */
             u8 *dst = (u8 *)(uintptr_t)0xC0000000ULL;
@@ -281,7 +288,8 @@ void shell(void)
                 msg_dst[i] = user_msg[i];
 
             kprintf("  entering U-mode at 0xC0000000...\n");
-            enter_user_mode(0xC0000000ULL, 0xC0002000ULL);
+            enter_user_mode(0xC0000000ULL, 0xC0003000ULL); /* sp = top of stack page */
+            csr_clear(CSR_SSTATUS, 1ULL << 18);
             kprintf("  back from U-mode\n");
         }
         /* mem <addr> [n] — dump n 32-bit words from addr (hex) */

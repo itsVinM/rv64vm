@@ -118,9 +118,11 @@ impl Cpu {
         }
 
         if let Some(trap) = result.trap {
-            // Don't redirect pc for ecalls — caller (vm_tick) handles them directly
+            // Don't redirect pc for M/S ecalls — vm_tick handles those directly
+            // (M-mode exit convention, S-mode SBI).  An ecall from U-mode is an
+            // ordinary delegated exception and must reach the S-mode trap handler.
             match trap {
-                TrapCause::EcallFromU | TrapCause::EcallFromS | TrapCause::EcallFromM => {}
+                TrapCause::EcallFromM | TrapCause::EcallFromS => {}
                 _ => {
                     let medeleg = self.csr.medeleg();
                     let exc_code = trap.exception_code();
@@ -195,4 +197,42 @@ impl Cpu {
         self.priv_level = Privilege::S;
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::csr::{CSR_SCAUSE, CSR_SEPC, CSR_STVEC, MSTATUS_SPIE};
+    use crate::mmu::{Mmu, DRAM_BASE};
+
+    #[test]
+    fn sret_to_u_then_ecall_traps_to_s_mode() {
+        let mut bus = Mmu::new(&[]);
+        let stvec = DRAM_BASE + 0x100;
+        let user_entry = DRAM_BASE + 0x40;
+        bus.write32(DRAM_BASE, 0x1020_0073).unwrap(); // sret
+        bus.write32(user_entry, 0x0000_0073).unwrap(); // ecall
+
+        let mut cpu = Cpu::new(DRAM_BASE);
+        cpu.csr.write(CSR_STVEC, stvec, Privilege::S);
+        cpu.csr.write(CSR_SEPC, user_entry, Privilege::S);
+        // SPP=0 (U), SPIE=1: sret drops to U-mode with SIE enabled.
+        cpu.csr.write(CSR_MSTATUS, MSTATUS_SPIE, Privilege::M);
+        cpu.priv_level = Privilege::S;
+
+        assert!(matches!(cpu.step(&mut bus), StepResult::Ok));
+        assert_eq!(cpu.priv_level, Privilege::U);
+        assert_eq!(cpu.pc, user_entry);
+
+        // Ecall from U must be delegated to S-mode (medeleg bit 8), not
+        // surface as an M-mode trap or stop the VM.
+        assert!(matches!(cpu.step(&mut bus), StepResult::Ok));
+        assert_eq!(cpu.priv_level, Privilege::S);
+        assert_eq!(cpu.pc, stvec);
+        assert_eq!(cpu.csr.read(CSR_SEPC, Privilege::S), user_entry);
+        assert_eq!(cpu.csr.read(CSR_SCAUSE, Privilege::S), 8);
+        let ms = cpu.csr.read(CSR_MSTATUS, Privilege::M);
+        assert_eq!(ms & MSTATUS_SPP, 0, "trap came from U-mode");
+        assert_ne!(ms & MSTATUS_SPIE, 0, "SIE was enabled in U-mode");
+    }
 }

@@ -221,9 +221,10 @@ void mmu_init(void)
 {
     s_root_table = allocate_page_table();
 
+    /* S-mode identity map — no PAGE_USER: S-mode cannot access U pages
+     * unless SUM is set, and kernel code/data should not be U-accessible. */
     const u64 map_flags = PAGE_READ | PAGE_WRITE | PAGE_EXECUTE |
-                          PAGE_GLOBAL | PAGE_ACCESSED | PAGE_DIRTY |
-                          PAGE_USER; /* allow U-mode access to DRAM */
+                          PAGE_GLOBAL | PAGE_ACCESSED | PAGE_DIRTY;
 
     pte_set(&s_root_table->entries[0], 0x00000000ULL, map_flags);
     pte_set(&s_root_table->entries[2], 0x80000000ULL, map_flags);

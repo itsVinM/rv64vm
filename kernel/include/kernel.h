@@ -137,7 +137,7 @@ struct sbi_ret sbi_shutdown(void);
 struct sbi_ret sbi_clear_ipi(void);
 
 /* trap */
-void trap_handler(void);
+void trap_entry(void);
 void trap_dump_regs(void);
 
 /* timer */

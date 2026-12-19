@@ -106,33 +106,42 @@ Missing safeguards:
 
 ## Trap handling
 
-`trap_handler()` is an S-mode interrupt/exception handler.
+`trap_entry()` (`kernel/src/trap.c`, installed in `stvec`) is the S-mode trap
+trampoline. While U-mode runs, `sscratch` holds the kernel stack pointer; on a
+trap the trampoline swaps onto the kernel stack, saves all GPRs in a
+`struct trap_frame`, records the interrupted privilege (SPP) in the frame,
+zeroes `sscratch`, and calls `trap_dispatch()`.
 
-It handles:
+`trap_dispatch()` handles:
 
-- supervisor timer interrupts
-- external interrupts
-- U-mode ECALL
+- supervisor timer interrupts (count, print, re-arm via SBI)
+- external interrupts (UART RX wake-up)
+- U-mode ECALL syscalls
 - unknown-exception panic
 
-Timer interrupts:
+Syscall ABI (`a7` = syscall number):
 
-1. increment a timer counter
-2. read cycle/time
-3. call SBI to re-arm
-4. execute `SRET`
+- `SYS_WRITE` (64): a0 = fd (only 1), a1 = user buffer, a2 = length; writes
+  the bytes and returns the count in a0
+- `SYS_EXIT` (93): a0 = exit code; prints the code and asks the trampoline to
+  resume the shell
+- unknown syscalls return `-1`
 
-U-mode ECALL handling:
+For non-exit syscalls the dispatcher stores the return value in the saved a0
+slot and advances `sepc` by 4. On return the trampoline restores every GPR
+from the frame, sets `sscratch` for the next trap (kernel sp when returning to
+U-mode, 0 for S-mode) and executes `sret`. After `SYS_EXIT` it instead restores
+the saved S-mode caller context (sp/ra/s-registers) from the frame and jumps
+back into the shell where `enter_user_mode()` was called.
 
-- reads A7, A0, A1 and A2
-- implements `SYS_WRITE`
-- implements `SYS_EXIT`
-- advances `SEPC`
-- executes `SRET`
+`enter_user_mode()` saves the kernel sp in `sscratch`, clears SPP, sets SPIE
+and `sstatus.SUM`, switches to the user stack and `sret`s. The `usermode`
+shell command sets SUM before copying the program into U pages and clears it
+after the demo returns.
 
 ## UART and shell
 
-`kernel/src/io.c`:
+`kernel/src/platform.c`:
 
 - parses `/chosen/stdout-path`
 - finds the UART node

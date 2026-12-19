@@ -136,9 +136,9 @@ Useful GDB commands:
 ```text
 info functions kmain
 break kmain
-break trap_handler
+break trap_entry
+break trap_dispatch
 break enter_user_mode
-break handle_syscall
 continue
 step
 next
@@ -149,10 +149,10 @@ print /x $scause
 print /x $stval
 ```
 
-For a source-level instruction:
+For a source-line instruction:
 
 ```text
-break kernel/src/trap.c:61
+break kernel/src/trap.c:trap_dispatch
 list
 disassemble /r
 ```
