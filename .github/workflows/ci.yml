@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust VM build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rust-
+
+      - name: Build release VM
+        run: cargo build --release --locked
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+  python-tools:
+    name: Python ELF tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Run Python tool tests
+        run: python3 -m unittest discover -s tools -v
+
+  c-kernel:
+    name: C kernel build and boot smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The boot smoke test runs the freshly built C kernel inside the Rust VM.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install RISC-V cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf \
+            cmake ninja-build
+
+      - name: Compile freestanding C kernel
+        run: |
+          cmake -S kernel -B kernel/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build kernel/build
+
+      - name: Verify kernel ELF layout fits VM DRAM
+        run: python3 tools/elfdump.py --check kernel/build/kernel.elf
+
+      - name: Boot kernel in rv64vm
+        run: |
+          cargo run --release --locked -- --sbi --steps 300000 \
+            kernel/build/kernel.elf < /dev/null > kernel-boot.log
+          cat kernel-boot.log
+          grep -q "kernel: all tests passed" kernel-boot.log
