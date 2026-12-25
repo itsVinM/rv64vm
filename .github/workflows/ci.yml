@@ -84,3 +84,36 @@ jobs:
             kernel/build/kernel.elf < /dev/null > kernel-boot.log
           cat kernel-boot.log
           grep -q "kernel: all tests passed" kernel-boot.log
+
+  riscv-tests:
+    name: RISC-V ISA tests (riscv-tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache riscv-tests checkout
+        uses: actions/cache@v4
+        with:
+          path: target/riscv-tests
+          key: ${{ runner.os }}-riscv-tests-d11abcf4-v1
+
+      - name: Install RISC-V cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf make
+
+      - name: Run riscv-tests ISA suite
+        run: |
+          python3 tools/run_riscv_tests.py \
+            --json target/riscv-tests-results.json \
+            --markdown target/riscv-tests-results.md
+
+      - name: Publish riscv-tests summary
+        if: always()
+        run: |
+          if [ -f target/riscv-tests-results.md ]; then
+            cat target/riscv-tests-results.md >> "$GITHUB_STEP_SUMMARY"
+          fi

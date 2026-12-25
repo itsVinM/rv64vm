@@ -21,6 +21,7 @@ cargo run                                  # fib(10) demo
 cargo run -- program.bin                   # M-mode binary
 cargo test                                 # 48 unit + 5 integration tests
 python3 -m unittest discover -s tools      # Python ELF-tool tests
+python3 tools/run_riscv_tests.py           # 87/87 riscv-tests ISA checks
 ```
 
 ## VM overview
@@ -29,6 +30,7 @@ python3 -m unittest discover -s tools      # Python ELF-tool tests
 |---|---|
 | `--sbi` / `-s` | Boot S-mode with a device tree and SBI |
 | `--max` / `--steps <n>` | Headless run capped at `n` instructions |
+| `--tohost <addr>` | Stop when the HTIF `tohost` word at `addr` becomes nonzero (`1` = pass) |
 | `--disk <image>` | Load and persist a 64 MiB VirtIO disk image |
 
 S-mode starts at `0x80200000` with `a0 = hartid` and `a1 = DTB address`. SBI support includes legacy v0.1, Base, Timer, IPI, RFENCE, HSM, SRST, and DBCN. The memory map covers DRAM at `0x80000000` (128 MiB), UART, CLINT, PLIC, VirtIO, and a DTB at `0x86000000`.
@@ -51,6 +53,29 @@ cargo run -- --sbi --steps 300000 kernel/build/kernel.elf | grep "all tests pass
 ```
 
 `tools/rv64elf.py` is a stdlib-only ELF64 reader used by `elfdump.py`.
+
+## RISC-V ISA tests
+
+The upstream [riscv-tests](https://github.com/riscv-software-src/riscv-tests)
+physical-memory ISA suite passes **87/87** against rv64vm (riscv-tests
+`d11abcf4`):
+
+| ISA group | Passed | Total |
+| :--- | ---: | ---: |
+| `rv64ui-p` (RV64I) | 55 | 55 |
+| `rv64um-p` (RV64M) | 13 | 13 |
+| `rv64ua-p` (RV64A) | 19 | 19 |
+| **Total** | **87** | **87** |
+
+```sh
+python3 tools/run_riscv_tests.py                                  # run all 87
+python3 tools/run_riscv_tests.py --json target/riscv-tests.json   # machine-readable
+```
+
+The runner checks out riscv-tests at the pinned commit if needed, builds the
+tests with a RISC-V GCC (`riscv64-unknown-elf-gcc` or `riscv64-elf-gcc`),
+builds the release VM, locates each ELF's `.tohost` section, and runs it with
+`--tohost`. It exits non-zero on any failure and runs in CI.
 
 ## Current limitations
 

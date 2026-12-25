@@ -357,8 +357,33 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
             };
             let alignment = w / 8;
             if alignment > 1 && addr & (alignment - 1) != 0 {
-                trap = Some(TrapCause::LoadAddressMisaligned);
-                trap_tval = addr;
+                // Misaligned loads are supported in hardware: assemble the
+                // value byte-by-byte through translation so accesses may even
+                // cross a page boundary.
+                let mut v = 0u64;
+                let mut fault = None;
+                for i in 0..alignment {
+                    match mem_op(
+                        addr.wrapping_add(i),
+                        priv_level,
+                        csr,
+                        bus,
+                        AccessType::Read,
+                        |b, pa| b.read8(pa),
+                    ) {
+                        Ok(byte) => v |= (byte as u64) << (i * 8),
+                        Err(e) => {
+                            fault = Some((e, addr.wrapping_add(i)));
+                            break;
+                        }
+                    }
+                }
+                if let Some((e, fault_addr)) = fault {
+                    trap = Some(e);
+                    trap_tval = fault_addr;
+                } else {
+                    set!(rd, if se { sext(v, w) } else { v });
+                }
             } else {
             match mem_op(addr, priv_level, csr, bus, AccessType::Read, |b, pa| match w {
                 8 => b.read8(pa).map(|v| v as u64),
@@ -391,8 +416,30 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
                 SOp::Sd => 8,
             };
             if addr & (alignment - 1) != 0 {
-                trap = Some(TrapCause::StoreAddressMisaligned);
-                trap_tval = addr;
+                let nbytes = match op {
+                    SOp::Sb => 1,
+                    SOp::Sh => 2,
+                    SOp::Sw => 4,
+                    SOp::Sd => 8,
+                };
+                let mut fault = None;
+                for i in 0..nbytes {
+                    if let Err(e) = mem_op(
+                        addr.wrapping_add(i),
+                        priv_level,
+                        csr,
+                        bus,
+                        AccessType::Write,
+                        |b, pa| b.write8(pa, (v >> (i * 8)) as u8),
+                    ) {
+                        fault = Some((e, addr.wrapping_add(i)));
+                        break;
+                    }
+                }
+                if let Some((e, fault_addr)) = fault {
+                    trap = Some(e);
+                    trap_tval = fault_addr;
+                }
             } else {
             if let Err(e) = mem_op(addr, priv_level, csr, bus, AccessType::Write, |b, pa| match w {
                 8 => b.write8(pa, v as u8),
@@ -476,48 +523,88 @@ pub fn execute<B: Bus>(cpu: &mut Cpu, bus: &mut B, inst: Inst) -> ExecResult {
 
         Inst::Amo { op, rd, rs1, rs2, .. } => {
             let addr = reg!(rs1);
-            let required_alignment = match op {
-                AmoOp::LrW | AmoOp::ScW | AmoOp::AmoaddW | AmoOp::AmoswapW => 4,
-                AmoOp::LrD | AmoOp::ScD => 8,
-            };
+            let is_word = matches!(
+                op,
+                AmoOp::AmoaddW
+                    | AmoOp::AmoswapW
+                    | AmoOp::AmoxorW
+                    | AmoOp::AmoorW
+                    | AmoOp::AmoandW
+                    | AmoOp::AmominW
+                    | AmoOp::AmomaxW
+                    | AmoOp::AmominuW
+                    | AmoOp::AmomaxuW
+                    | AmoOp::LrW
+                    | AmoOp::ScW
+            );
+            let is_lr = matches!(op, AmoOp::LrW | AmoOp::LrD);
+            let is_sc = matches!(op, AmoOp::ScW | AmoOp::ScD);
+            let required_alignment = if is_word { 4 } else { 8 };
             if addr & (required_alignment - 1) != 0 {
-                trap = Some(match op {
-                    AmoOp::LrW | AmoOp::LrD => TrapCause::LoadAddressMisaligned,
-                    _ => TrapCause::StoreAddressMisaligned,
+                trap = Some(if is_lr {
+                    TrapCause::LoadAddressMisaligned
+                } else {
+                    TrapCause::StoreAddressMisaligned
                 });
                 trap_tval = addr;
             } else {
-            let access = match op {
-                AmoOp::LrW | AmoOp::LrD => AccessType::Read,
-                _ => AccessType::Write,
-            };
+            let access = if is_lr { AccessType::Read } else { AccessType::Write };
             let reserved = cpu.reservation == Some(addr);
-            let r = mem_op(addr, priv_level, csr, bus, access, |b, pa| match op {
-                AmoOp::AmoaddW => {
-                    let old = b.read32(pa)?;
-                    b.write32(pa, old.wrapping_add(reg!(rs2) as u32))?;
-                    Ok(old as i32 as i64 as u64)
-                }
-                AmoOp::AmoswapW => {
-                    let old = b.read32(pa)?;
-                    b.write32(pa, reg!(rs2) as u32)?;
-                    Ok(old as i32 as i64 as u64)
-                }
-                AmoOp::LrW => Ok(b.read32(pa)? as i32 as i64 as u64),
-                AmoOp::ScW => {
-                    if !reserved {
-                        return Ok(1);
+            let src = reg!(rs2);
+            let r = mem_op(addr, priv_level, csr, bus, access, |b, pa| {
+                if is_word {
+                    if is_sc {
+                        if !reserved {
+                            return Ok(1);
+                        }
+                        b.write32(pa, src as u32)?;
+                        return Ok(0);
                     }
-                    b.write32(pa, reg!(rs2) as u32)?;
-                    Ok(0)
-                }
-                AmoOp::LrD => b.read64(pa),
-                AmoOp::ScD => {
-                    if !reserved {
-                        return Ok(1);
+                    let old = b.read32(pa)?;
+                    if is_lr {
+                        return Ok(old as i32 as i64 as u64);
                     }
-                    b.write64(pa, reg!(rs2))?;
-                    Ok(0)
+                    let rhs = src as u32;
+                    let new = match op {
+                        AmoOp::AmoaddW => old.wrapping_add(rhs),
+                        AmoOp::AmoswapW => rhs,
+                        AmoOp::AmoxorW => old ^ rhs,
+                        AmoOp::AmoorW => old | rhs,
+                        AmoOp::AmoandW => old & rhs,
+                        AmoOp::AmominW => (old as i32).min(rhs as i32) as u32,
+                        AmoOp::AmomaxW => (old as i32).max(rhs as i32) as u32,
+                        AmoOp::AmominuW => old.min(rhs),
+                        AmoOp::AmomaxuW => old.max(rhs),
+                        _ => unreachable!(),
+                    };
+                    b.write32(pa, new)?;
+                    Ok(old as i32 as i64 as u64)
+                } else {
+                    if is_sc {
+                        if !reserved {
+                            return Ok(1);
+                        }
+                        b.write64(pa, src)?;
+                        return Ok(0);
+                    }
+                    let old = b.read64(pa)?;
+                    if is_lr {
+                        return Ok(old);
+                    }
+                    let new = match op {
+                        AmoOp::AmoaddD => old.wrapping_add(src),
+                        AmoOp::AmoswapD => src,
+                        AmoOp::AmoxorD => old ^ src,
+                        AmoOp::AmoorD => old | src,
+                        AmoOp::AmoandD => old & src,
+                        AmoOp::AmominD => (old as i64).min(src as i64) as u64,
+                        AmoOp::AmomaxD => (old as i64).max(src as i64) as u64,
+                        AmoOp::AmominuD => old.min(src),
+                        AmoOp::AmomaxuD => old.max(src),
+                        _ => unreachable!(),
+                    };
+                    b.write64(pa, new)?;
+                    Ok(old)
                 }
             });
             let reservation_success = r.is_ok();

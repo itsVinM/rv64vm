@@ -59,7 +59,7 @@ fn drain_uart(bus: &mut Mmu) {
     }
 }
 
-fn run_headless(vm: &mut Vm<Mmu>, max: Option<u64>) {
+fn run_headless(vm: &mut Vm<Mmu>, max: Option<u64>, tohost: Option<u64>) -> i32 {
     // Put stdin in non-blocking mode so we can feed host input into the VM's
     // UART RX without freezing the VM loop.
     #[cfg(feature = "std")]
@@ -100,7 +100,9 @@ fn run_headless(vm: &mut Vm<Mmu>, max: Option<u64>) {
                 );
                 break;
             }
-            StepResult::Trap(t) if !matches!(t, TrapCause::EcallFromM | TrapCause::EcallFromS) => {
+            StepResult::Trap(t)
+                if tohost.is_none() && !matches!(t, TrapCause::EcallFromM | TrapCause::EcallFromS) =>
+            {
                 drain_uart(vm.bus);
                 let _ = io::stdout().flush();
                 eprintln!("trap {:?}  pc={:#010x}", t, vm.cpu.pc);
@@ -108,13 +110,35 @@ fn run_headless(vm: &mut Vm<Mmu>, max: Option<u64>) {
             }
             _ => drain_uart(vm.bus),
         }
+        // HTIF-style test harnesses (riscv-tests) signal completion by writing
+        // a non-zero value to `tohost`: 1 = pass, any other value = fail with
+        // the failing test number encoded as (testnum << 1) | 1.
+        if let Some(addr) = tohost {
+            if let Ok(value) = vm.bus.read64(addr) {
+                if value != 0 {
+                    drain_uart(vm.bus);
+                    let _ = io::stdout().flush();
+                    if value == 1 {
+                        println!("\nto-host: PASS");
+                        return 0;
+                    }
+                    eprintln!("\nto-host: FAIL (testnum {})  value={:#x}", value >> 1, value);
+                    return 1;
+                }
+            }
+        }
         if left == 0 {
             let _ = io::stdout().flush();
+            if tohost.is_some() {
+                eprintln!("to-host: TIMEOUT (step limit reached)");
+                return 2;
+            }
             break;
         }
         left -= 1;
     }
     let _ = io::stdout().flush();
+    0
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -132,17 +156,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from);
 
+    let tohost = args
+        .iter()
+        .position(|a| a == "--tohost")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| {
+            let v = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")).unwrap_or(v);
+            u64::from_str_radix(v, 16).ok()
+        });
+
     let mut skip = false;
     let path = args.iter().skip(1).find(|a| {
         if skip {
             skip = false;
             return false;
         }
-        if *a == "--max" || *a == "--steps" {
-            skip = true;
-            return false;
-        }
-        if *a == "--disk" {
+        if *a == "--max" || *a == "--steps" || *a == "--tohost" || *a == "--disk" {
             skip = true;
             return false;
         }
@@ -169,9 +198,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if smode {
         boot_smode(&mut vm.cpu, vm.bus, entry);
     }
-    run_headless(&mut vm, max);
+    let code = run_headless(&mut vm, max, tohost);
     if let Some(path) = disk.as_ref() {
         vm.bus.save_disk(path)?;
+    }
+    if code != 0 {
+        std::process::exit(code);
     }
     Ok(())
 }

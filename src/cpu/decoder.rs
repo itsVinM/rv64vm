@@ -80,8 +80,24 @@ pub enum ROp {
 pub enum AmoOp {
     AmoaddW,
     AmoswapW,
+    AmoxorW,
+    AmoorW,
+    AmoandW,
+    AmominW,
+    AmomaxW,
+    AmominuW,
+    AmomaxuW,
     LrW,
     ScW,
+    AmoaddD,
+    AmoswapD,
+    AmoxorD,
+    AmoorD,
+    AmoandD,
+    AmominD,
+    AmomaxD,
+    AmominuD,
+    AmomaxuD,
     LrD,
     ScD,
 }
@@ -331,13 +347,31 @@ fn decode_op32(raw: u32) -> Inst {
     Inst::RR { op, rd, rs1, rs2 }
 }
 fn decode_amo(raw: u32) -> Inst {
-    let op = match (raw >> 27, Funct3::get(raw)) {
-        (0b00000, 2) => AmoOp::AmoaddW,
-        (0b00001, 2) => AmoOp::AmoswapW,
-        (0b00010, 2) => AmoOp::LrW,
-        (0b00011, 2) => AmoOp::ScW,
-        (0b00010, 3) => AmoOp::LrD,
-        (0b00011, 3) => AmoOp::ScD,
+    let funct5 = raw >> 27;
+    let funct3 = Funct3::get(raw);
+    let op = match (funct3, funct5) {
+        (2, 0b00000) => AmoOp::AmoaddW,
+        (2, 0b00001) => AmoOp::AmoswapW,
+        (2, 0b00100) => AmoOp::AmoxorW,
+        (2, 0b01000) => AmoOp::AmoorW,
+        (2, 0b01100) => AmoOp::AmoandW,
+        (2, 0b10000) => AmoOp::AmominW,
+        (2, 0b10100) => AmoOp::AmomaxW,
+        (2, 0b11000) => AmoOp::AmominuW,
+        (2, 0b11100) => AmoOp::AmomaxuW,
+        (2, 0b00010) => AmoOp::LrW,
+        (2, 0b00011) => AmoOp::ScW,
+        (3, 0b00000) => AmoOp::AmoaddD,
+        (3, 0b00001) => AmoOp::AmoswapD,
+        (3, 0b00100) => AmoOp::AmoxorD,
+        (3, 0b01000) => AmoOp::AmoorD,
+        (3, 0b01100) => AmoOp::AmoandD,
+        (3, 0b10000) => AmoOp::AmominD,
+        (3, 0b10100) => AmoOp::AmomaxD,
+        (3, 0b11000) => AmoOp::AmominuD,
+        (3, 0b11100) => AmoOp::AmomaxuD,
+        (3, 0b00010) => AmoOp::LrD,
+        (3, 0b00011) => AmoOp::ScD,
         _ => return Inst::Illegal(raw),
     };
     Inst::Amo {
