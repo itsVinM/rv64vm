@@ -57,6 +57,6 @@ cargo run -- --sbi --steps 300000 kernel/build/kernel.elf | grep "all tests pass
 - Linux boot is not complete; it needs a kernel/initramfs artifact.
 - Execution is single-hart; multiple harts exist as state/API only.
 - The U-mode demo runs one fixed in-memory program and has no ELF loader or filesystem.
-- The live debugger was removed; see the [debugging guide](doc/debugging.md).
+- The live debugger was removed; see the [debugging guide](docs/debugging.md).
 
-More architecture notes, boot flows, and testing details are in [doc/README.md](doc/README.md). For the code map, CI, and Docker guide, see [docs/development.md](docs/development.md).
+More architecture notes, boot flows, and testing details are in [docs/README.md](docs/README.md).
